@@ -4,6 +4,7 @@
 // the way the skier looks is up, as a skier turns the holder.
 import * as THREE from '../vendor/three.min.js';
 import { buildWorld } from './world.js';
+import { IS_TEST } from '../site.js';
 import { placeOf } from './places.js';
 import { SkierRig } from './skier3d.js';
 import { Snowfall, thumbCompass, RaceSounds, startPlace, finishCrowd, SkiTracks } from './extras.js';
@@ -38,6 +39,12 @@ export class FirstPersonView {
     this.hint.className = 'view3d-hint';
     this.hint.textContent = 'Bygger 3D-världen …';
     this.canvas.after(this.hint);
+    // The test site: how much of the trees' budget is drawn (world.js, TREE_TRIANGLE_BUDGET).
+    if (IS_TEST) {
+      this.meter = document.createElement('div');
+      this.meter.className = 'view3d-meter';
+      this.hint.after(this.meter);
+    }
     this.lifted = false;
     this.holderShare = 0;
     this.bob = 0;
@@ -185,7 +192,12 @@ export class FirstPersonView {
       grade: Number.isFinite(race.grade) ? race.grade : 0 });
     // Skating, the eyes go over to each side in turn.
     this.camera.position.set(p.x * m + Math.cos(heading) * sway, this.eyeY, p.y * m + Math.sin(heading) * sway);
-    this.world.updateDetail?.(this.camera.position);
+    const drawn = this.world.updateDetail?.(this.camera.position, this.place.sky.fogFar);
+    if (drawn && this.meter) {
+      this.meter.textContent = `Träd ${Math.round(drawn.triangles / 1000)}k / ${Math.round(drawn.budget / 1000)}k trianglar`
+        + (drawn.full ? ` · taket nått, ${drawn.hidden} skogsbitar längst bort dolda` : '');
+      this.meter.classList.toggle('full', drawn.full);
+    }
     // Looking a little down, more so downhill, as a skier looks at the way ahead.
     const ahead = this.world.heightAt(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
     const slope = Math.atan2(ahead - ground, 8);

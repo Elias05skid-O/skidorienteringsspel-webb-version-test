@@ -996,24 +996,65 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     if (far) far.visible = false;
     chunks.push({ near, far, small, x: (Number(cx) + 0.5) * CHUNK_METERS, z: (Number(cy) + 0.5) * CHUNK_METERS });
   }
-  group.userData.updateDetail = (eye) => {
+  const trianglesOf = (mesh) => (mesh ? mesh.count * mesh.geometry.attributes.position.count / 3 : 0);
+  for (const c of chunks) {
+    c.nearTriangles = trianglesOf(c.near);
+    c.farTriangles = trianglesOf(c.far);
+  }
+  let lastEye = null;
+  const stats = { triangles: 0, budget: TREE_TRIANGLE_BUDGET, full: false, hidden: 0 };
+  /**
+   * Each frame (when the eye has moved a little): the chunks nearest the eye first, in full near it and simpler
+   * further off, as long as the triangles stay under TREE_TRIANGLE_BUDGET; the rest (the furthest) and all past
+   * `reach` (in the fog, not seen) are not drawn. Returns how many triangles are drawn and whether the budget
+   * was reached.
+   */
+  group.userData.updateDetail = (eye, reach = Infinity) => {
+    if (lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
+    lastEye = { x: eye.x, z: eye.z };
     for (const c of chunks) {
       // How far the eye is from the chunk's nearest side.
       const dx = Math.max(0, Math.abs(eye.x - c.x) - CHUNK_METERS / 2);
       const dz = Math.max(0, Math.abs(eye.z - c.z) - CHUNK_METERS / 2);
-      const d = Math.hypot(dx, dz);
-      if (c.small) {
-        c.near.visible = d < SMALL_THINGS_METERS;
-      } else {
-        const full = d < FULL_TREES_METERS;
-        c.near.visible = full;
-        c.far.visible = !full;
-      }
+      c.distance = Math.hypot(dx, dz);
     }
+    const order = [...chunks].sort((p, q) => p.distance - q.distance);
+    let used = 0;
+    let hidden = 0;
+    let full = false;
+    for (const c of order) {
+      const show = (mesh, on) => { if (mesh) mesh.visible = on; };
+      if (c.distance > reach) { show(c.near, false); show(c.far, false); continue; }
+      if (c.small) {
+        const on = c.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
+        show(c.near, on);
+        if (on) used += c.nearTriangles;
+        continue;
+      }
+      const near = c.distance < FULL_TREES_METERS;
+      const cost = near ? c.nearTriangles : c.farTriangles;
+      if (used + cost > TREE_TRIANGLE_BUDGET) {
+        full = true;
+        hidden++;
+        show(c.near, false);
+        show(c.far, false);
+        continue;
+      }
+      used += cost;
+      show(c.near, near);
+      show(c.far, !near);
+    }
+    Object.assign(stats, { triangles: used, full, hidden });
+    return stats;
   };
   return group;
 }
 
+/**
+ * At most this many triangles of trees, young trees, stumps and tufts are drawn at once: the nearest first,
+ * the furthest left out when there are more (see forest). The test site shows how near a map comes to it.
+ */
+const TREE_TRIANGLE_BUDGET = 100000;
 /** Trees nearer than this (m, to their chunk's side) are drawn in full, further off simpler. */
 const FULL_TREES_METERS = 40;
 /** Young trees, stumps and tufts are drawn only this near (m). */
