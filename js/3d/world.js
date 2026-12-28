@@ -421,9 +421,10 @@ function deepSnow(heights, course, ground, lakes, kinds, m, width, height) {
       const x = c * cellMeters;
       const z = r * cellMeters;
       const d = out[i];
-      if (d <= 0.2) continue;
-      // Right beside a trail the snow stands up steeply (the trail lies down in it, a clear edge), then on.
-      const f = Math.min(1, (d - 0.2) / 2.8);
+      if (d <= SNOW_FLAT_METERS) continue;
+      // Beside a trail the snow lies level with it (its banks are the trail's own), then rises to the deep
+      // snow round it: the trail lies down in a trough.
+      const f = Math.min(1, (d - SNOW_FLAT_METERS) / 3.2);
       const share = f * f * (3 - 2 * f);
       // Drifts some 40 m across, with mounds of 20 and 10 m in them (the noise's octaves); the small ripples are
       // in the snow's surface (snowSurface). On a lake, thinner and flatter.
@@ -435,6 +436,9 @@ function deepSnow(heights, course, ground, lakes, kinds, m, width, height) {
     }
   }
 }
+
+/** The snow lies level with a trail this far (m) out from its side, beyond its banks; deeper further out. */
+const SNOW_FLAT_METERS = 1.8;
 
 /** One octave of smooth value noise, from 0 to 1 (cheaper than valueNoise's three). */
 function smoothNoise(x, y) {
@@ -837,27 +841,27 @@ function repeatingTexture(canvas) {
 // texture), shade (light: the lips catch it, the floor's corners at the walls' feet are darker)]. The trails lie
 // down in the snow, their floor below its surface, with a clear edge each side.
 const WIDE_SECTION = [
-  [-WIDE_METERS / 2 - 1.5, 0.05, 0, 1], [-WIDE_METERS / 2 - 0.7, 0.45, 0.06, 1.06], [-WIDE_METERS / 2 - 0.15, 0.05, 0.15, 0.82],
-  [-WIDE_METERS / 2, -0.1, 0.2, 0.78], [-WIDE_METERS / 4, -0.09, 0.35, 0.97], [0, -0.08, 0.5, 1], [WIDE_METERS / 4, -0.09, 0.65, 0.97],
-  [WIDE_METERS / 2, -0.1, 0.8, 0.78], [WIDE_METERS / 2 + 0.15, 0.05, 0.85, 0.82], [WIDE_METERS / 2 + 0.7, 0.45, 0.94, 1.06],
-  [WIDE_METERS / 2 + 1.5, 0.05, 1, 1],
+  [-WIDE_METERS / 2 - 1.5, 0.03, 0, 1], [-WIDE_METERS / 2 - 0.7, 0.45, 0.06, 1.06], [-WIDE_METERS / 2 - 0.15, 0.16, 0.15, 0.84],
+  [-WIDE_METERS / 2, 0.03, 0.2, 0.78], [-WIDE_METERS / 4, 0.05, 0.35, 0.97], [0, 0.06, 0.5, 1], [WIDE_METERS / 4, 0.05, 0.65, 0.97],
+  [WIDE_METERS / 2, 0.03, 0.8, 0.78], [WIDE_METERS / 2 + 0.15, 0.16, 0.85, 0.84], [WIDE_METERS / 2 + 0.7, 0.45, 0.94, 1.06],
+  [WIDE_METERS / 2 + 1.5, 0.03, 1, 1],
 ];
 // A narrow trail lies down in the snow: its floor low, a clear edge each side where the snow stands up (a lip
 // pushed up by the groomer), then down onto the snow round it.
 const NARROW_SECTION = [
-  [-NARROW_METERS / 2 - 0.6, 0.05, 0, 1], [-NARROW_METERS / 2 - 0.28, 0.27, 0.1, 1.07], [-NARROW_METERS / 2 - 0.06, 0.1, 0.18, 0.84],
-  [-NARROW_METERS / 2 + 0.06, -0.12, 0.22, 0.74], [-NARROW_METERS / 4, -0.13, 0.35, 0.95], [0, -0.12, 0.5, 1],
-  [NARROW_METERS / 4, -0.13, 0.65, 0.95], [NARROW_METERS / 2 - 0.06, -0.12, 0.78, 0.74], [NARROW_METERS / 2 + 0.06, 0.1, 0.82, 0.84],
-  [NARROW_METERS / 2 + 0.28, 0.27, 0.9, 1.07], [NARROW_METERS / 2 + 0.6, 0.05, 1, 1],
+  [-NARROW_METERS / 2 - 0.65, 0.03, 0, 1], [-NARROW_METERS / 2 - 0.3, 0.3, 0.1, 1.07], [-NARROW_METERS / 2 - 0.06, 0.16, 0.18, 0.84],
+  [-NARROW_METERS / 2 + 0.06, 0.03, 0.22, 0.74], [-NARROW_METERS / 4, 0.03, 0.35, 0.95], [0, 0.04, 0.5, 1],
+  [NARROW_METERS / 4, 0.03, 0.65, 0.95], [NARROW_METERS / 2 - 0.06, 0.03, 0.78, 0.74], [NARROW_METERS / 2 + 0.06, 0.16, 0.82, 0.84],
+  [NARROW_METERS / 2 + 0.3, 0.3, 0.9, 1.07], [NARROW_METERS / 2 + 0.65, 0.03, 1, 1],
 ];
 /** The banks of a wide trail come down to nothing this near (m) a junction or an end, so one can get through. */
 const BANK_FADE_METERS = 9;
 /** A snowmobile track: about as wide as the machine, soft at the edges. */
 const SCOOTER_METERS = 2.4;
 const SCOOTER_SECTION = [
-  [-SCOOTER_METERS / 2 - 0.55, 0.05, 0, 1], [-SCOOTER_METERS / 2 - 0.2, 0.24, 0.1, 1.06], [-SCOOTER_METERS / 2 + 0.05, -0.08, 0.16, 0.76],
-  [-SCOOTER_METERS / 4, -0.1, 0.32, 0.96], [0, -0.09, 0.5, 1], [SCOOTER_METERS / 4, -0.1, 0.68, 0.96],
-  [SCOOTER_METERS / 2 - 0.05, -0.08, 0.84, 0.76], [SCOOTER_METERS / 2 + 0.2, 0.24, 0.9, 1.06], [SCOOTER_METERS / 2 + 0.55, 0.05, 1, 1],
+  [-SCOOTER_METERS / 2 - 0.6, 0.03, 0, 1], [-SCOOTER_METERS / 2 - 0.22, 0.26, 0.1, 1.06], [-SCOOTER_METERS / 2 + 0.05, 0.04, 0.16, 0.76],
+  [-SCOOTER_METERS / 4, 0.04, 0.32, 0.96], [0, 0.05, 0.5, 1], [SCOOTER_METERS / 4, 0.04, 0.68, 0.96],
+  [SCOOTER_METERS / 2 - 0.05, 0.04, 0.84, 0.76], [SCOOTER_METERS / 2 + 0.22, 0.26, 0.9, 1.06], [SCOOTER_METERS / 2 + 0.6, 0.03, 1, 1],
 ];
 
 /** The trails: along the trail network's edges, wide or narrow as the map has them, each with its cross-section. */
@@ -928,19 +932,14 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
 }
 
 /**
- * A trail lies down in the snow: its floor is below the snow's surface round it (the ground's grid is too coarse
- * to carve the trail into it). So it is not hidden by that snow, each point of the trail is drawn as if a little
- * nearer the eye (along the line from the eye: on the screen it stays just where it is), so it wins over the
- * snow within some 0.45 m above it, but not over a hill in front of it. And the shade across it (the lips light,
- * the feet of its walls darker) makes the depth show whatever way the sun falls.
+ * The shade across a trail (the lips and banks catch the light, the feet of its walls are darker), so its depth
+ * shows whatever way the sun falls. (It lies on the snow, which is level with it beside it: see deepSnow.)
  */
 function sunkInSnow(material) {
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = 'attribute float shade;\nvarying float vShade;\n' + shader.vertexShader
       .replace('#include <project_vertex>', `#include <project_vertex>
-        vShade = shade;
-        mvPosition.xyz += normalize(-mvPosition.xyz) * min(0.45, -mvPosition.z * 0.5);
-        gl_Position = projectionMatrix * mvPosition;`);
+        vShade = shade;`);
     shader.fragmentShader = 'varying float vShade;\n' + shader.fragmentShader
       .replace('#include <map_fragment>', '#include <map_fragment>\n  diffuseColor.rgb *= vShade;');
   };
