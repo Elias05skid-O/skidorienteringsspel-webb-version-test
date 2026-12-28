@@ -431,7 +431,8 @@ function deepSnow(heights, course, ground, lakes, kinds, m, width, height) {
       const lake = lakes.label[at(c, r)] >= 0;
       // Off the trails a little bumpy too (some 7 m across, a hand high), as untouched snow on uneven ground.
       const depth = lake ? 0.08 + 0.12 * valueNoise(x / 25, z / 25, 3)
-        : 0.25 + 0.55 * valueNoise(x / 40, z / 40, 1) + 0.22 * (smoothNoise(x / 7, z / 7) - 0.5);
+        : 0.25 + 0.55 * valueNoise(x / 40, z / 40, 1) + 0.32 * (smoothNoise(x / 7, z / 7) - 0.5)
+          + 0.12 * (smoothNoise(x / 4.5 + 17.3, z / 4.5 + 5.1) - 0.5);
       grid[i] += depth * share;
     }
   }
@@ -1029,6 +1030,37 @@ function treeGeometry(kind, keep, variant = 0) {
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     parts.push(geometry.index ? geometry.toNonIndexed() : geometry);
   };
+  // A layer of branches: not a plain cone but hanging (the middle sags in: a concave side), its tips at the
+  // bottom uneven, some reaching further and lower than the next, and shaded smoothly (normals shared round
+  // it), so the light goes softly round the tree, not in flat facets.
+  const branches = (radius, height, segments) => {
+    // A point at the top, a ring in the middle (sagging in), a ring of tips at the bottom: 3 triangles a side,
+    // as many as a plain cone with its base.
+    const positions = [0, height / 2, 0];
+    const turn = random() * Math.PI * 2;
+    for (let k = 0; k < segments; k++) {
+      const a = turn + (k / segments) * Math.PI * 2;
+      positions.push(Math.cos(a) * radius * 0.43, height * -0.06, Math.sin(a) * radius * 0.43);
+    }
+    for (let k = 0; k < segments; k++) {
+      const a = turn + ((k + (random() - 0.5) * 0.3) / segments) * Math.PI * 2;
+      const t = (random() - 0.5) * 0.3 + (k % 2 ? 0.08 : -0.04);
+      positions.push(Math.cos(a) * radius * (1 + t), -height / 2 - height * (0.04 + t * 0.25), Math.sin(a) * radius * (1 + t));
+    }
+    const index = [];
+    for (let k = 0; k < segments; k++) {
+      const m0 = 1 + k;
+      const m1 = 1 + ((k + 1) % segments);
+      const b0 = 1 + segments + k;
+      const b1 = 1 + segments + ((k + 1) % segments);
+      index.push(0, m1, m0, m0, m1, b1, m0, b1, b0);
+    }
+    const cone = new THREE.BufferGeometry();
+    cone.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    cone.setIndex(index);
+    cone.computeVertexNormals();
+    return cone;
+  };
   const trunk = (top, radius) => {
     const t = new THREE.CylinderGeometry(radius * 0.7, radius, top, 5, 1, true);
     t.translate(0, top / 2, 0);
@@ -1039,10 +1071,10 @@ function treeGeometry(kind, keep, variant = 0) {
     // Slender, as the pines on the heaths round Arvidsjaur: a long bare trunk and a narrow crown.
     const layers = [[0.58, 0.11, 0.18], [0.7, 0.095, 0.16], [0.82, 0.065, 0.15]];
     for (const [y, r, h] of layers) {
-      const crown = new THREE.ConeGeometry(vary(r, 0.25), vary(h, 0.15), 6, 1);
+      const crown = branches(vary(r, 0.25), vary(h, 0.15), 5);
       const off = variant ? (random() - 0.5) * 0.05 : 0;
       crown.translate(off, y + h / 2, -off);
-      colored(crown, (py) => (py > y + h * snowLine ? SNOW_ON_BRANCHES : PINE_NEEDLES));
+      colored(crown, (py) => (py > y + h * (snowLine + 0.2) ? SNOW_ON_BRANCHES : PINE_NEEDLES));
     }
   } else {
     trunk(0.25, 0.03);
@@ -1050,15 +1082,14 @@ function treeGeometry(kind, keep, variant = 0) {
       ? [[0.08, 0.2, 0.3], [0.3, 0.17, 0.28], [0.5, 0.13, 0.24], [0.68, 0.09, 0.2], [0.84, 0.05, 0.16]]
       : [[0.1, 0.24, 0.38], [0.36, 0.18, 0.32], [0.6, 0.12, 0.26], [0.8, 0.06, 0.2]];
     for (const [y, r, h] of layers) {
-      const cone = new THREE.ConeGeometry(vary(r, 0.15), vary(h, 0.1), 7, 1);
+      const cone = branches(vary(r, 0.15), vary(h, 0.1), 6);
       cone.rotateY(random() * Math.PI);
       cone.translate(0, y + h / 2, 0);
-      colored(cone, (py) => (py > y + h * (snowLine + 0.05) ? SNOW_ON_BRANCHES : SPRUCE_NEEDLES));
+      colored(cone, (py) => (py > y + h * (snowLine + 0.25) ? SNOW_ON_BRANCHES : SPRUCE_NEEDLES));
     }
   }
-  const merged = mergeGeometries(parts);
-  merged.computeVertexNormals();
-  return keep(merged);
+  // The parts' own smooth normals kept (not worked out again over the merged triangles, which would be flat).
+  return keep(mergeGeometries(parts));
 }
 
 function mergeGeometries(list) {
@@ -1075,6 +1106,12 @@ function mergeGeometries(list) {
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (list.every((g) => g.attributes.normal)) {
+    const normals = new Float32Array(count * 3);
+    let at = 0;
+    for (const g of list) { normals.set(g.attributes.normal.array, at * 3); at += g.attributes.position.count; }
+    merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  }
   return merged;
 }
 
@@ -1504,9 +1541,7 @@ function farTreeGeometry(kind, keep) {
     trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => PINE_BARK_HIGH[i % 3]), 3));
     parts.push(trunk.toNonIndexed());
   }
-  const merged = mergeGeometries(parts);
-  merged.computeVertexNormals();
-  return keep(merged);
+  return keep(mergeGeometries(parts));
 }
 
 /** A tuft of grass, sedge or heather through the snow, 1 m high: a few thin blades, straw yellow to brown. */

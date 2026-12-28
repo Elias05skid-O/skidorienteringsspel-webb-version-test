@@ -77,7 +77,7 @@ export function snowSurface(material, widthMeters, heightMeters, keep) {
   texture.anisotropy = 4;
   texture.needsUpdate = true;
   material.normalMap = texture;
-  material.normalScale = new THREE.Vector2(0.7, 0.7);
+  material.normalScale = new THREE.Vector2(0.9, 0.9);
 }
 
 /** How long a shadow is for each meter of height, in the place's sun (at most 4.5: a long winter shadow). */
