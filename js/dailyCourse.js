@@ -230,13 +230,16 @@ export async function loadGenerated(id) {
   // even with another version of the game (a new version lays courses differently). Without internet it is laid
   // here, and the time does not go on the topplista (shared false).
   let shared = true;
+  // The finish on a trail (see finishOnTrail); Dagens bana up to 28 December 2026 keeps it where it was skied.
+  const finishMoves = !p.daily || p.day > Date.UTC(2026, 11, 28) / DAY_MS;
+  const laidOn = (course) => (finishMoves ? finishOnTrail(course) : course);
   if (p.daily && isOnline()) {
     try {
       let pin = await dailyPin(id);
       if (!pin) {
         baseInfo = await baseCourseOf(id);
         base = await loadCourse(baseInfo.id);
-        layout = makeLayout(base, p.kind, random(hash(id)));
+        layout = makeLayout(laidOn(base), p.kind, random(hash(id)));
         pin = await pinDaily(id, baseInfo.id, layout.controls.map((c) => [round1(c.x), round1(c.y)]),
           layout.mapExchanges);
       }
@@ -245,7 +248,7 @@ export async function loadGenerated(id) {
         if (!baseInfo) throw new Error(`Hittar inte kartan ${pin.map_id}`);
         base = await loadCourse(baseInfo.id);
       }
-      if (pin) layout = layoutFrom(base, pin.controls.map(([x, y]) => ({ x, y })), pin.exchanges ?? []);
+      if (pin) layout = layoutFrom(laidOn(base), pin.controls.map(([x, y]) => ({ x, y })), pin.exchanges ?? []);
       // The test version does not lay the day's course on the server (pinDaily): its own is off the topplista.
       else shared = false;
     } catch (e) {
@@ -257,7 +260,7 @@ export async function loadGenerated(id) {
   if (!layout) {
     baseInfo = await baseCourseOf(id);
     base = await loadCourse(baseInfo.id);
-    layout = makeLayout(base, p.kind, random(hash(id)));
+    layout = makeLayout(laidOn(base), p.kind, random(hash(id)));
   }
   const course = Object.create(base);
   if (p.daily && Date.UTC(2026, 11, 28) / DAY_MS >= p.day) {
@@ -343,6 +346,71 @@ export function makeLayout(base, kind, rng) {
     planned: { asked, got: chosen ? chosen.count : 0, parts: chosen ? chosen.parts : 1 } };
 }
 
+/**
+ * The map of a race with its finish on a real trail: a new course's finish is where the race's was, and where that
+ * is off the trails (a map with no course of its own, as Lillehammer's, has its finish out in the stadium), it is
+ * moved to the nearest place on a real trail, so one always finishes on a trail. Worked out once for each map.
+ */
+function finishOnTrail(base) {
+  if (laidWithFinish.has(base)) return laidWithFinish.get(base);
+  const finish = base.layout.finish;
+  // On a trail or a groomed area (as a stadium) already: where it is.
+  if (onTrailNear(base, finish)) {
+    laidWithFinish.set(base, base);
+    return base;
+  }
+  // The nearest real trail (as the Planner's good edges): the edges nearest first, until one is real.
+  const graph = base.graph;
+  const near = graph.edges.map((edge, e) => {
+    const distance = edge.project(finish, 0, Infinity);
+    const q = edge.pointAt(distance);
+    return { edge: e, distance, gap: Math.hypot(q.x - finish.x, q.y - finish.y) };
+  }).sort((a, b) => a.gap - b.gap).find((c) => realTrail(base, graph.edge(c.edge)));
+  let laid = base;
+  if (near && near.gap * base.metersPerPixel > FINISH_OFF_TRAIL_METERS) {
+    const q = graph.edge(near.edge).pointAt(near.distance);
+    laid = Object.create(base);
+    laid.layout = { ...base.layout, finish: { x: q.x, y: q.y } };
+  }
+  laidWithFinish.set(base, laid);
+  return laid;
+}
+
+const laidWithFinish = new WeakMap();
+
+/**
+ * A real trail, not a crumb or a line the map reading took for one: a real stretch with nearly all of it on
+ * trail (see Planner.onTrail).
+ */
+function realTrail(course, edge) {
+  if (edge.from === edge.to || edge.points.length < 2 || edge.length * course.metersPerPixel < MIN_EDGE_METERS) return false;
+  let on = 0;
+  for (const p of edge.points) {
+    let here = false;
+    for (let dy = -1; dy <= 1 && !here; dy++) {
+      for (let dx = -1; dx <= 1 && !here; dx++) here = course.trailAt(p.x + dx, p.y + dy) !== TrailType.NONE;
+    }
+    if (here) on++;
+  }
+  return on / edge.points.length >= ON_TRAIL;
+}
+
+/** A finish further than this (m) from a real trail is moved onto the trail (see finishOnTrail). */
+const FINISH_OFF_TRAIL_METERS = 2;
+
+/** Whether there is trail (or a groomed area) at a place or within FINISH_OFF_TRAIL_METERS of it. */
+function onTrailNear(course, p) {
+  const reach = Math.max(1, Math.round(FINISH_OFF_TRAIL_METERS / course.metersPerPixel));
+  for (let dy = -reach; dy <= reach; dy++) {
+    for (let dx = -reach; dx <= reach; dx++) {
+      const x = Math.round(p.x) + dx;
+      const y = Math.round(p.y) + dy;
+      if (x >= 0 && y >= 0 && x < course.width && y < course.height && course.trailTypes[y * course.width + x] !== 0) return true;
+    }
+  }
+  return false;
+}
+
 /** The layout of a new course on the map of a race: its start and finish, these controls and map exchanges. */
 function layoutFrom(base, controls, exchanges) {
   const old = base.layout;
@@ -399,8 +467,7 @@ export class Planner {
     this.edgeLength = [];
     // Only real trails count: the map reading can join trail ends across open ground, or take other green
     // lines for trails. An edge is kept when nearly all of it lies on trail (see onTrail).
-    this.good = graph.edges.map((edge) => edge.from !== edge.to && edge.points.length >= 2
-      && edge.length * this.mpp >= MIN_EDGE_METERS && this.onTrail(edge) >= ON_TRAIL);
+    this.good = graph.edges.map((edge) => realTrail(course, edge));
     graph.edges.forEach((edge, i) => {
       if (!this.good[i]) return;
       const [forward, backward] = this.edgeTimes(edge);
@@ -545,13 +612,7 @@ export class Planner {
     return Math.hypot(a.x - b.x, a.y - b.y) * this.mpp;
   }
 
-  /** The share of an edge's points that lie on a trail on the map (a pixel off counts, for the line's width). */
-  onTrail(edge) {
-    let on = 0;
-    for (const p of edge.points) if (this.onTrailAt(p)) on++;
-    return on / edge.points.length;
-  }
-
+  /** Whether a place lies on a trail on the map (a pixel off counts, for the line's width). */
   onTrailAt(p) {
     const c = this.course;
     for (let dy = -1; dy <= 1; dy++) {
