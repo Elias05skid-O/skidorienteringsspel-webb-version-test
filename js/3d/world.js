@@ -3,6 +3,7 @@
 // controls, the start and the finish from the course. A place's look (the kind of trees, how dense) comes from
 // its profile (places.js). Map pixel (x, y) is world (x · m, height, y · m), m the meters per pixel: north is -z.
 import * as THREE from '../vendor/three.min.js';
+import { linear, windInTrees, glintingSnow } from './look.js';
 import { isWater } from '../water.js';
 import { TrailType } from '../course.js';
 import { isBlack, readBlackPrint } from './mapFeatures.js';
@@ -122,7 +123,9 @@ export function buildWorld(course, profile) {
   // The ground: snow, with the map's open land, lakes and roads a little different.
   const groundTexture = keep(groundImage(ground, lakes, course.trailTypes, width, height, profile));
   const groundMesh = groundMeshFrom(heights, width, height, m, keep);
-  groundMesh.material = keep(new THREE.MeshLambertMaterial({ map: groundTexture }));
+  const snowMaterial = keep(new THREE.MeshLambertMaterial({ map: groundTexture }));
+  glintingSnow(snowMaterial);
+  groundMesh.material = snowMaterial;
   // The big meshes (the ground, the trails, the groomed areas, the houses) are cut in squares, so that only the
   // squares in front of the skier and near enough are drawn, not the whole map behind and far away.
   group.add(chunked(groundMesh, keep));
@@ -625,7 +628,7 @@ function groomedAreas(course, heightAt, m, width, height, keep) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.computeVertexNormals();
-  const material = keep(new THREE.MeshLambertMaterial({ map: keep(groomedTexture()), polygonOffset: true,
+  const material = keep(new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0, map: keep(groomedTexture()), polygonOffset: true,
     polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
   group.add(new THREE.Mesh(geometry, material));
   return group;
@@ -778,7 +781,7 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
     geometry.setIndex(out.index);
     geometry.computeVertexNormals();
     const texture = kind === 'wide' ? wideTexture() : kind === 'scooter' ? scooterTexture() : narrowTexture();
-    const material = keep(new THREE.MeshLambertMaterial({ map: keep(texture),
+    const material = keep(new THREE.MeshStandardMaterial({ roughness: 0.68, metalness: 0, map: keep(texture),
       // Where trails meet, the wider one is drawn over the narrower one.
       polygonOffset: true, polygonOffsetFactor: offsets[kind], polygonOffsetUnits: offsets[kind],
       side: THREE.DoubleSide }));
@@ -838,6 +841,13 @@ function smoothOnce(points, reach) {
   });
 }
 
+/** The trees' colours, as in photos of a winter forest (sRGB, made linear for the vertex colours). */
+const SPRUCE_NEEDLES = linear([0.12, 0.24, 0.13]);
+const PINE_NEEDLES = linear([0.2, 0.32, 0.15]);
+const SNOW_ON_BRANCHES = linear([0.9, 0.93, 0.97]);
+const BARK = linear([0.33, 0.27, 0.22]);
+const PINE_BARK_HIGH = linear([0.62, 0.38, 0.22]);
+
 /** A tree's shape, 1 m high, with colours: a spruce (cones down to the snow) or a pine (a crown up high). */
 function treeGeometry(kind, keep) {
   const parts = [];
@@ -856,7 +866,7 @@ function treeGeometry(kind, keep) {
   const trunk = (top, radius) => {
     const t = new THREE.CylinderGeometry(radius * 0.7, radius, top, 5, 1, true);
     t.translate(0, top / 2, 0);
-    colored(t, () => [0.33, 0.24, 0.18]);
+    colored(t, (py) => (kind === 'pine' && py > top * 0.45 ? PINE_BARK_HIGH : BARK));
   };
   if (kind === 'pine') {
     trunk(0.8, 0.025);
@@ -865,7 +875,7 @@ function treeGeometry(kind, keep) {
     for (const [y, r, h] of layers) {
       const crown = new THREE.ConeGeometry(r, h, 6, 1);
       crown.translate(0, y + h / 2, 0);
-      colored(crown, (py) => (py > y + h * 0.35 ? [0.86, 0.89, 0.92] : [0.13, 0.25, 0.16]));
+      colored(crown, (py) => (py > y + h * 0.35 ? SNOW_ON_BRANCHES : PINE_NEEDLES));
     }
   } else {
     trunk(0.25, 0.03);
@@ -873,7 +883,7 @@ function treeGeometry(kind, keep) {
     for (const [y, r, h] of layers) {
       const cone = new THREE.ConeGeometry(r, h, 7, 1);
       cone.translate(0, y + h / 2, 0);
-      colored(cone, (py) => (py > y + h * 0.45 ? [0.88, 0.91, 0.94] : [0.1, 0.2, 0.13]));
+      colored(cone, (py) => (py > y + h * 0.45 ? SNOW_ON_BRANCHES : SPRUCE_NEEDLES));
     }
   }
   const merged = mergeGeometries(parts);
@@ -930,6 +940,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   const kinds = Object.keys(profile.trees);
   const group = new THREE.Group();
   const material = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
+  windInTrees(material);
   const shapes = {};
   for (const k of new Set([...kinds, 'spruce', 'pine'])) shapes[k] = treeGeometry(k, keep);
   shapes.tuft = tuftGeometry(keep);
@@ -1195,14 +1206,14 @@ function farTreeGeometry(kind, keep) {
   const colors = new Float32Array(n * 3);
   const positions = cone.attributes.position.array;
   for (let i = 0; i < n; i++) {
-    colors.set(positions[i * 3 + 1] > y + h * 0.7 ? [0.86, 0.89, 0.92] : pine ? [0.14, 0.26, 0.17] : [0.12, 0.22, 0.15], i * 3);
+    colors.set(positions[i * 3 + 1] > y + h * 0.7 ? SNOW_ON_BRANCHES : pine ? PINE_NEEDLES : SPRUCE_NEEDLES, i * 3);
   }
   cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   const parts = [cone.toNonIndexed()];
   if (pine) {
     const trunk = new THREE.CylinderGeometry(0.02, 0.025, 0.6, 3, 1, true);
     trunk.translate(0, 0.3, 0);
-    trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => [0.33, 0.24, 0.18][i % 3]), 3));
+    trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => PINE_BARK_HIGH[i % 3]), 3));
     parts.push(trunk.toNonIndexed());
   }
   const merged = mergeGeometries(parts);

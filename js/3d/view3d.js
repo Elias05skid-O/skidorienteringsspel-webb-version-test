@@ -8,6 +8,7 @@ import { IS_TEST } from '../site.js';
 import { placeOf } from './places.js';
 import { SkierRig } from './skier3d.js';
 import { Snowfall, thumbCompass, RaceSounds, startPlace, finishCrowd, SkiTracks } from './extras.js';
+import { clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder, FinishPass } from './look.js';
 
 /** The eyes are this high (m) above the snow. */
 const EYE_HEIGHT = 1.7;
@@ -37,6 +38,10 @@ export class FirstPersonView {
     race.canvas.after(this.canvas);
     this.hint = document.createElement('div');
     this.hint.className = 'view3d-hint';
+    // The corners of the view a little darker, as through a camera (drawn by the page, not the 3D).
+    this.vignette = document.createElement('div');
+    this.vignette.className = 'view3d-vignette';
+    this.canvas.after(this.vignette);
     this.hint.textContent = 'Bygger 3D-världen …';
     this.canvas.after(this.hint);
     // The test site: how much of the trees' budget is drawn (world.js, TREE_TRIANGLE_BUDGET).
@@ -55,6 +60,8 @@ export class FirstPersonView {
     this.onKey = (e) => {
       this.sounds.wake();
       if (e.code === 'KeyK' && !e.repeat) this.lifted = !this.lifted;
+      // G: the world as a wireframe (its triangles), and back.
+      if (e.code === 'KeyG' && !e.repeat && this.scene) this.wireframe(!this.scene.overrideMaterial);
     };
     this.onTouch = () => this.sounds.wake();
     window.addEventListener('keydown', this.onKey);
@@ -68,15 +75,19 @@ export class FirstPersonView {
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // The haze is lighter towards the sun (look.js); set before anything is drawn.
+    hazeTowardsSun(sky);
+    gradeColours(this.renderer);
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(sky.horizon);
     this.scene.fog = new THREE.Fog(sky.fog, sky.fogNear, sky.fogFar);
-    this.scene.add(new THREE.HemisphereLight(0xf2f7ff, 0xc8d0d8, 2.3));
-    const sun = new THREE.DirectionalLight(sky.sun, 1.5);
-    sun.position.set(-0.4, sky.sunHeight, -0.8).normalize();
+    this.scene.add(new THREE.HemisphereLight(0xeaf2ff, 0xc4ccd6, 2.0));
+    const sun = new THREE.DirectionalLight(sky.sun, 1.9);
+    sun.position.copy(sunDirection(sky));
     this.scene.add(sun);
-    this.dome = skyDome(sky);
+    this.dome = skyDome(sky, sky.fogFar + 40);
     this.scene.add(this.dome);
+    this.finish = new FinishPass(this.renderer);
 
     this.world = buildWorld(this.course, this.place);
     this.scene.add(this.world.group);
@@ -119,6 +130,8 @@ export class FirstPersonView {
     this.rigCamera = new THREE.PerspectiveCamera(70, 1, 0.02, 20);
     this.rig = new SkierRig();
     this.rigScene.add(this.rig.group);
+    this.powder = new SnowPowder();
+    this.rigScene.add(this.powder.points);
     this.renderer.autoClear = false;
     this.buildHolder();
     this.resize();
@@ -145,7 +158,7 @@ export class FirstPersonView {
       new THREE.MeshBasicMaterial({ color: 0x1d2228, fog: false }));
     board.position.z = -0.025;
     const map = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({ map: this.holderTexture, fog: false }));
+      new THREE.MeshBasicMaterial({ map: this.holderTexture, fog: false, toneMapped: false }));
     this.holder.add(board, map);
     map.position.z = 0.002;
     // The thumb compass, at the lower right corner of the map.
@@ -169,6 +182,21 @@ export class FirstPersonView {
     this.rigCamera.aspect = this.camera.aspect;
     this.rigCamera.fov = this.camera.fov;
     this.rigCamera.updateProjectionMatrix();
+    this.finish.setSize(w, h);
+  }
+
+  /** The world as a wireframe: each object's triangles as lines, or back to the world as it looks. */
+  wireframe(on) {
+    if (on) {
+      this.wire ??= new THREE.MeshBasicMaterial({ color: 0x1f3550, wireframe: true });
+      this.scene.overrideMaterial = this.wire;
+      this.scene.background = new THREE.Color(0xf4f6f9);
+    } else {
+      this.scene.overrideMaterial = null;
+      this.scene.background = new THREE.Color(this.place.sky.horizon);
+    }
+    this.dome.visible = !on;
+    if (this.snow) this.snow.points.visible = !on;
   }
 
   /** Called after each frame of the race. */
@@ -187,6 +215,7 @@ export class FirstPersonView {
     this.bob += realSeconds * BOB_RATE * Math.PI * 2 * (speedShare > 0.05 ? 1 : 0);
     const target = ground + EYE_HEIGHT + Math.sin(this.bob) * BOB_METERS * speedShare;
     this.eyeY = this.eyeY == null ? target : this.eyeY + (target - this.eyeY) * (1 - Math.exp(-realSeconds / HEIGHT_SECONDS));
+    clock.value += realSeconds;
     const sway = this.rig.update(realSeconds, { speedKmh: race.skier.speedKmh, trail: race.trail?.key ?? 'none',
       braking: !!race.braking,
       grade: Number.isFinite(race.grade) ? race.grade : 0 });
@@ -203,6 +232,14 @@ export class FirstPersonView {
     const ahead = this.world.heightAt(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
     const slope = Math.atan2(ahead - ground, 8);
     this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25);
+    // Motion blur: from how much the view turned this frame, and the speed.
+    const pitch = this.camera.rotation.x;
+    if (this.lastLook) {
+      const yaw = Math.atan2(Math.sin(heading - this.lastLook.yaw), Math.cos(heading - this.lastLook.yaw));
+      this.finish.blur(-yaw, pitch - this.lastLook.pitch, (race.skier.speedKmh || 0) / 3.6);
+    }
+    this.lastLook = { yaw: heading, pitch };
+    this.powder.update(realSeconds, { speedKmh: race.skier.speedKmh || 0, braking: !!race.braking });
 
     this.dome.position.copy(this.camera.position);
     this.snow?.update(realSeconds, this.camera.position);
@@ -238,8 +275,7 @@ export class FirstPersonView {
       this.hint.classList.add('faded');
       this.hintUntil = 0;
     }
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
+    this.finish.render(this.scene, this.camera);
     this.renderer.clearDepth();
     this.renderer.render(this.rigScene, this.rigCamera);
   }
@@ -273,27 +309,14 @@ export class FirstPersonView {
     if (this.onResize) window.removeEventListener('resize', this.onResize);
     this.world?.dispose();
     this.rig?.dispose();
+    this.powder?.dispose();
+    this.finish?.dispose();
+    this.wire?.dispose();
+    if (this.dome) { this.dome.material.uniforms.clouds.value.dispose(); this.dome.material.dispose(); this.dome.geometry.dispose(); }
     this.holderTexture?.dispose();
     this.renderer?.dispose();
     this.canvas.remove();
     this.hint.remove();
+    this.vignette.remove();
   }
-}
-
-/** The sky: a big dome, lighter towards the horizon. */
-function skyDome(sky) {
-  const geometry = new THREE.SphereGeometry(sky.fogFar + 40, 24, 12);
-  const material = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    uniforms: { top: { value: new THREE.Color(sky.top) }, horizon: { value: new THREE.Color(sky.horizon) } },
-    vertexShader: `varying vec3 vWorld;
-      void main() { vWorld = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `uniform vec3 top; uniform vec3 horizon; varying vec3 vWorld;
-      void main() { float t = clamp(vWorld.y * 2.2, 0.0, 1.0); gl_FragColor = vec4(mix(horizon, top, t), 1.0); }`,
-  });
-  const dome = new THREE.Mesh(geometry, material);
-  dome.renderOrder = -1;
-  return dome;
 }

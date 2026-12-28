@@ -165,6 +165,11 @@ h1, h2, h3 { margin: 0; }
   font-size: 16px; transition: opacity 1.2s;
 }
 .view3d-hint.faded { opacity: 0; }
+/* The view's corners a little darker, as through a camera. */
+.view3d-vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(10, 18, 30, 0.22) 100%);
+}
 /* The test site: how many of the trees' triangles are drawn, against the budget. */
 .view3d-meter {
   position: absolute; left: 8px; bottom: 34px; pointer-events: none; font-size: 11px; color: #fff;
