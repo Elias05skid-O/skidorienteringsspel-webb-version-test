@@ -18,8 +18,8 @@ const LAKE_INNER = 6;
 /** The width (m) of the trails: wide and narrow. */
 const WIDE_METERS = 5;
 const NARROW_METERS = 1.3;
-/** Trees keep this far (m) from a trail's side. */
-const TREE_TRAIL_ROOM = 2.5;
+/** Trees keep this far (m) from a trail's side (out past its banks). */
+const TREE_TRAIL_ROOM = 1;
 /** On maps larger than this (m²) the forest is thinned. The forest is made only where one can see it (see forest), so all maps so far have it as dense as their ground says. */
 const FULL_FOREST_AREA = 40e6;
 /** The trees are in squares of this size (m), so those out of sight are not drawn. */
@@ -130,7 +130,7 @@ export function buildWorld(course, profile) {
   group.add(chunkedAll(groomedAreas(course, heightAt, m, width, height, keep), keep));
   const trails = trailsOf(course, m);
   group.add(chunkedAll(trailMeshes(course, heightAt, m, keep, trails.kinds), keep));
-  const trees = forest(course, ground, cleared, heightAt, m, width, height, profile, keep);
+  const trees = forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trails.kinds);
   group.add(trees);
   group.add(chunkedAll(houses(print.buildings, heightAt, m, width, keep), keep));
   group.add(powerLines(print.powerLines, heightAt, m, keep));
@@ -902,24 +902,28 @@ function mergeGeometries(list) {
  * The trees: spaced as dense as the map's ground says (profile.spacing, meters between trees), never on trails,
  * lakes, open land or roads, in squares (CHUNK_METERS) so those out of sight are skipped.
  */
-function forest(course, ground, cleared, heightAt, m, width, height, profile, keep) {
-  const room = (TREE_TRAIL_ROOM + WIDE_METERS / 2) / m;
+function forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trailKinds) {
+  // No trees on a trail as the 3D world draws it (its width and banks) and a little room beside it: the forest
+  // goes right up to the trails, as it does, and fills the land between them.
   const nearTrail = new Uint8Array(width * height);
   const t = course.trailTypes;
-  const r = Math.ceil(room);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const v = t[y * width + x];
-      if (v !== 1 && v !== 2 && v !== 4) continue;
+  course.graph.edges.forEach((edge, number) => {
+    const kind = trailKinds[number];
+    const meters = kind === 'wide' ? WIDE_METERS / 2 + 1.5 : kind === 'scooter' ? SCOOTER_METERS / 2 + 0.4 : NARROW_METERS / 2 + 0.35;
+    const room = (meters + TREE_TRAIL_ROOM) / m;
+    const r = Math.ceil(room);
+    for (const p of edge.points) {
+      const px = Math.round(p.x);
+      const py = Math.round(p.y);
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
-          const nx = x + dx;
-          const ny = y + dy;
+          const nx = px + dx;
+          const ny = py + dy;
           if (nx >= 0 && ny >= 0 && nx < width && ny < height && dx * dx + dy * dy <= room * room) nearTrail[ny * width + nx] = 1;
         }
       }
     }
-  }
+  });
   // The controls, the start and the finish stay in the open.
   const marks = [course.layout.start, course.layout.finish, ...course.layout.controls];
   const clearAround = 4 / m;
@@ -1043,8 +1047,53 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       squares.push({ cx, cy, x: (cx + 0.5) * CHUNK_METERS, z: (cy + 0.5) * CHUNK_METERS, parts: null, distance: 0 });
     }
   }
+  // How thick the forest is, in cells of SEE_CELL_METERS: the trees' crowns in the way for each meter one looks
+  // through it (trees a square meter, as the ground's spacing says, times a crown's width).
+  const seeCell = SEE_CELL_METERS / m;
+  const seeColumns = Math.ceil(width / seeCell);
+  const seeRows = Math.ceil(height / seeCell);
+  const thickness = new Float32Array(seeColumns * seeRows);
+  for (let cy = 0; cy < seeRows; cy++) {
+    for (let cx = 0; cx < seeColumns; cx++) {
+      let sum = 0;
+      let count = 0;
+      for (let y = cy * seeCell; y < Math.min(height, (cy + 1) * seeCell); y += 2 / m) {
+        for (let x = cx * seeCell; x < Math.min(width, (cx + 1) * seeCell); x += 2 / m) {
+          const i = Math.floor(y) * width + Math.floor(x);
+          const spacing = profile.spacing[ground[i]];
+          count++;
+          if (spacing && !nearTrail[i] && !cleared[i] && t[i] !== 3) sum += 1 / (spacing * spacing * thin);
+        }
+      }
+      thickness[cy * seeColumns + cx] = count ? (sum / count) * CROWN_METERS : 0;
+    }
+  }
+  /**
+   * How much forest (crowns in the way, summed) one looks through from the eye to the trees at a place (meters
+   * in the world): only where the line of sight goes lower than the treetops (from a hill one sees over the
+   * forest below).
+   */
+  const forestBetween = (eye, x, z) => {
+    const length = Math.hypot(x - eye.x, z - eye.z);
+    const steps = Math.ceil(length / (SEE_CELL_METERS / 2));
+    const aim = heightAt(x / m, z / m) + SEEN_AT_METERS;
+    let depth = 0;
+    for (let k = 1; k < steps; k++) {
+      const f = k / steps;
+      const px = eye.x + (x - eye.x) * f;
+      const pz = eye.z + (z - eye.z) * f;
+      const cx = Math.floor(px / SEE_CELL_METERS);
+      const cy = Math.floor(pz / SEE_CELL_METERS);
+      if (cx < 0 || cy < 0 || cx >= seeColumns || cy >= seeRows) continue;
+      const sight = eye.y + (aim - eye.y) * f;
+      if (sight > heightAt(px / m, pz / m) + TREETOP_METERS) continue;
+      depth += thickness[cy * seeColumns + cx] * (length / steps);
+    }
+    return depth;
+  };
   let lastEye = null;
-  const stats = { triangles: 0, budget: TREE_TRIANGLE_BUDGET, full: false, hidden: 0, squares: 0 };
+  let lastSight = null;
+  const stats = { triangles: 0, budget: TREE_TRIANGLE_BUDGET, full: false, hidden: 0, squares: 0, behind: 0 };
   /**
    * Each frame: the squares within sight (`reach`, where the fog hides all) are made, a few a frame (all at
    * once the first time), and those far behind let go, so only what can be seen is kept. When the eye has moved
@@ -1062,7 +1111,21 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       sq.distance = Math.hypot(dx, dz);
       if (sq.parts && sq.distance > reach + CHUNK_METERS) { dropSquare(sq); changed = true; }
     }
-    const wanted = squares.filter((sq) => !sq.parts && sq.distance <= reach).sort((p, r) => p.distance - r.distance);
+    // Squares behind thick forest (looking at their nearest corner or side) are not seen: not made, not drawn.
+    // Worked out again when the eye has moved some meters.
+    if (!lastSight || Math.hypot(eye.x - lastSight.x, eye.z - lastSight.z) > 8) {
+      lastSight = { x: eye.x, z: eye.z };
+      for (const sq of squares) {
+        if (sq.distance > reach || sq.distance < FULL_TREES_METERS) { sq.behind = false; continue; }
+        const nx = Math.max(sq.x - CHUNK_METERS / 2, Math.min(sq.x + CHUNK_METERS / 2, eye.x));
+        const nz = Math.max(sq.z - CHUNK_METERS / 2, Math.min(sq.z + CHUNK_METERS / 2, eye.z));
+        const was = sq.behind;
+        sq.behind = forestBetween(eye, nx, nz) > HIDDEN_DEPTH;
+        if (was !== sq.behind) changed = true;
+      }
+    }
+    const wanted = squares.filter((sq) => !sq.parts && sq.distance <= reach && !sq.behind)
+      .sort((p, r) => p.distance - r.distance);
     for (const sq of first ? wanted : wanted.slice(0, SQUARES_A_FRAME)) { makeSquare(sq); changed = true; }
     if (!changed && lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
     lastEye = { x: eye.x, z: eye.z };
@@ -1073,7 +1136,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     const show = (mesh, on) => { if (mesh) mesh.visible = on; };
     for (const sq of order) {
       for (const c of sq.parts) {
-        if (sq.distance > reach) { show(c.near, false); show(c.far, false); continue; }
+        if (sq.distance > reach || sq.behind) { show(c.near, false); show(c.far, false); continue; }
         if (c.small) {
           const on = sq.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
           show(c.near, on);
@@ -1094,7 +1157,8 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
         show(c.far, !near);
       }
     }
-    Object.assign(stats, { triangles: used, full, hidden, squares: order.length });
+    const behind = squares.filter((sq) => sq.behind).length;
+    Object.assign(stats, { triangles: used, full, hidden, squares: order.length, behind });
     return stats;
   };
   return group;
@@ -1105,6 +1169,15 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
  * the furthest left out when there are more (see forest). The test site shows how near a map comes to it.
  */
 const TREE_TRIANGLE_BUDGET = 100000;
+/** How far the forest's thickness is known in cells of this size (m) … */
+const SEE_CELL_METERS = 20;
+/** … a tree's crown this wide (m) in the way … */
+const CROWN_METERS = 2.5;
+/** … and a square behind this much of it (crowns summed: some 97 % of the way hidden) is not seen … */
+const HIDDEN_DEPTH = 3.5;
+/** … where the line of sight (to its trees this high, m) goes below the treetops (this high, m) on the way. */
+const SEEN_AT_METERS = 6;
+const TREETOP_METERS = 12;
 /** Squares of forest made a frame while skiing (they take a few milliseconds each). */
 const SQUARES_A_FRAME = 2;
 /** Trees nearer than this (m, to their chunk's side) are drawn in full, further off simpler. */

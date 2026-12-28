@@ -195,6 +195,7 @@ export class FirstPersonView {
     const drawn = this.world.updateDetail?.(this.camera.position, this.place.sky.fogFar);
     if (drawn && this.meter) {
       this.meter.textContent = `Träd ${Math.round(drawn.triangles / 1000)}k / ${Math.round(drawn.budget / 1000)}k trianglar`
+        + (drawn.behind ? ` · ${drawn.behind} skogsbitar skymda` : '')
         + (drawn.full ? ` · taket nått, ${drawn.hidden} skogsbitar längst bort dolda` : '');
       this.meter.classList.toggle('full', drawn.full);
     }
