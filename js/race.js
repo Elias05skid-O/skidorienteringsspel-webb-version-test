@@ -86,11 +86,11 @@ const FP_CENTER_SECONDS = 0.5;
 const FP_JOIN_METERS = 3.5;
 const FP_JOIN_ANGLE = 50 * Math.PI / 180;
 /**
- * In 3D, space: braking in a snowplough (the skis in a V). It slows the skier by this much (m/s²) on the flat,
- * and gravity along the slope adds to it uphill and takes from it downhill: uphill one stops at once, on a steep
- * downhill one hardly slows (at some 15 % not at all).
+ * In 3D, space: braking in a snowplough (the skis in a V), a firm one as a skier stops with: some 3.5 m/s² on the
+ * flat, more uphill, less downhill (gravity along the slope). It comes on top of the slowing down one has when
+ * just not skiing on (Skier.changeSpeed), so braking always stops sooner than letting go.
  */
-const PLOUGH_METERS_PER_SECOND2 = 1.4;
+const PLOUGH_METERS_PER_SECOND2 = 3.5;
 const GRAVITY = 9.81;
 /**
  * In 3D: whether ↑ follows the trails by itself (true), or one steers all the way (false). T switches it while
@@ -1399,7 +1399,9 @@ class Race {
    */
   plough(seconds, grade) {
     const slope = Number.isFinite(grade) ? grade / 100 : 0;
-    const decel = PLOUGH_METERS_PER_SECOND2 + GRAVITY * Math.sin(Math.atan(slope));
+    const decel = Math.max(0, PLOUGH_METERS_PER_SECOND2 + GRAVITY * Math.sin(Math.atan(slope)));
+    // As letting go (the same slowing down), and the plough on top.
+    this.skier.changeSpeed(0, seconds, this.course.metersPerPixel);
     let v = this.skier.speedKmh / 3.6;
     v = Math.max(0, v - decel * seconds);
     this.skier.speedKmh = v * 3.6;
