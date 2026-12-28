@@ -941,7 +941,9 @@ class Race {
     // Skiing freely an open ski area (the green grid) is as fast as a wide trail; following the trails and with
     // the SkiErg the map is read as before.
     const free = this.player || (!this.erg && this.mode !== SkiingMode.TRAILS);
-    const found = free ? this.course.freeSkiingAt(at.x, at.y) : this.course.trailAt(at.x, at.y);
+    // In 3D one is on a trail only as wide as it is drawn there (world.js), not as wide as the map's line.
+    const found = this.firstPerson && this.view3d?.world ? this.view3d.world.trailUnder(at.x, at.y)
+      : free ? this.course.freeSkiingAt(at.x, at.y) : this.course.trailAt(at.x, at.y);
     const trail = this.options.trailOverride ? this.options.trailOverride(at, found) : found;
     let grade;
     if (!this.player && this.mode === SkiingMode.TRAILS) this.readTrailPad(realSeconds);
