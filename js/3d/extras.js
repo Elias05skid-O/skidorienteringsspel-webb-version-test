@@ -1,6 +1,7 @@
 // What makes the 3D race feel like a ski-O race beyond the world itself: falling snow round the skier, the thumb
 // compass on the map holder, and sounds (the skis on the snow, the beep of the punching unit at a control).
 import * as THREE from '../vendor/three.min.js';
+import { roundedBox, madeMaterials } from './look.js';
 
 /** Falling snow in a box round the eyes, drifting a little in the wind. */
 export class Snowfall {
@@ -189,7 +190,8 @@ export function startPlace(start, heading, heightAt, m) {
   drawClock(canvas, new Date());
   const texture = keep(new THREE.CanvasTexture(canvas));
   texture.colorSpace = THREE.SRGBColorSpace;
-  const dark = keep(new THREE.MeshLambertMaterial({ color: 0x23272d }));
+  const made = madeMaterials(keep);
+  const dark = made.darkMetal;
   const ground = heightAt(start.x, start.y);
   const place = (obj, along, side, lift = 0) => {
     // along: meters the way out, side: meters to the right.
@@ -200,37 +202,69 @@ export function startPlace(start, heading, heightAt, m) {
     group.add(obj);
     return obj;
   };
-  // The clock: on two legs, ahead and to the right, its face towards the skier at the line.
+  // The clock: on two legs, ahead and to the right, its face towards the skier at the line. A housing with
+  // rounded edges, the display set in behind a frame, a hood over it against the sun, the legs of aluminium
+  // with a brace between them and plates under their feet.
   const clock = new THREE.Group();
-  const face = new THREE.Mesh(keep(new THREE.PlaneGeometry(1.6, 0.8)), keep(new THREE.MeshBasicMaterial({ map: texture })));
-  face.position.set(0, 2.2, 0.06);
-  const box = new THREE.Mesh(keep(new THREE.BoxGeometry(1.75, 0.95, 0.1)), dark);
+  const face = new THREE.Mesh(keep(new THREE.PlaneGeometry(1.5, 0.72)), keep(new THREE.MeshBasicMaterial({ map: texture })));
+  face.position.set(0, 2.2, 0.086);
+  const box = new THREE.Mesh(keep(roundedBox(1.8, 1.0, 0.16, 0.05)), made.plastic);
   box.position.y = 2.2;
-  clock.add(box, face);
+  // The frame round the display: four rounded bars standing out from the housing.
+  const frameBar = (w, h, x, y) => {
+    const bar = new THREE.Mesh(keep(roundedBox(w, h, 0.04, 0.015)), dark);
+    bar.position.set(x, 2.2 + y, 0.095);
+    clock.add(bar);
+  };
+  frameBar(1.62, 0.05, 0, 0.385);
+  frameBar(1.62, 0.05, 0, -0.385);
+  frameBar(0.05, 0.82, 0.785, 0);
+  frameBar(0.05, 0.82, -0.785, 0);
+  const hood = new THREE.Mesh(keep(roundedBox(1.86, 0.03, 0.3, 0.012)), made.plastic);
+  hood.position.set(0, 2.73, 0.1);
+  hood.rotation.x = 0.12;
+  clock.add(box, face, hood);
+  const legGeometry = keep(new THREE.CylinderGeometry(0.035, 0.04, 1.75, 10));
+  const footGeometry = keep(new THREE.CylinderGeometry(0.12, 0.14, 0.03, 12));
   for (const s of [-0.6, 0.6]) {
-    const leg = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.04, 0.04, 1.8, 6)), dark);
-    leg.position.set(s, 0.9, 0);
-    clock.add(leg);
+    const leg = new THREE.Mesh(legGeometry, made.aluminium);
+    leg.position.set(s, 0.875, 0);
+    const foot = new THREE.Mesh(footGeometry, dark);
+    foot.position.set(s, 0.015, 0);
+    clock.add(leg, foot);
   }
+  const brace = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.022, 0.022, 1.2, 8)), made.aluminium);
+  brace.rotation.z = Math.PI / 2;
+  brace.position.set(0, 0.6, 0);
+  clock.add(brace);
   place(clock, 8, 3.8);
   clock.rotation.y = -heading + 0.3;
   // The gate: two posts with a bar at the line, the start's own place.
   const gate = new THREE.Group();
-  const white = keep(new THREE.MeshLambertMaterial({ color: 0xf2f2f2 }));
+  const white = made.white;
   const red = keep(new THREE.MeshLambertMaterial({ color: 0xd8242b }));
+  const capGeometry = keep(new THREE.SphereGeometry(0.065, 10, 6));
   for (const s of [-1.6, 1.6]) {
-    const post = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.05, 0.05, 1.2, 6)), white);
+    const post = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.05, 0.055, 1.2, 10)), white);
     post.position.set(s, 0.6, 0);
-    gate.add(post);
+    const cap = new THREE.Mesh(capGeometry, dark);
+    cap.position.set(s, 1.22, 0);
+    const band = new THREE.Mesh(keep(new THREE.CylinderGeometry(0.058, 0.058, 0.12, 10)), red);
+    band.position.set(s, 1.0, 0);
+    gate.add(post, cap, band);
   }
   // Flags: tall, narrow, in the race's colours, as at a start.
   const flagGeometry = keep(new THREE.PlaneGeometry(0.6, 2.2));
   const flagColors = [0xf07a12, 0x1f5fbf, 0xf07a12, 0x1f5fbf];
-  const flagPole = keep(new THREE.CylinderGeometry(0.025, 0.025, 3.4, 5));
+  const flagPole = keep(new THREE.CylinderGeometry(0.022, 0.028, 3.4, 8));
+  const flagTop = keep(new THREE.SphereGeometry(0.04, 8, 5));
   [-4, 4, -4.5, 4.5].forEach((side, k) => {
     const f = new THREE.Group();
-    const pole = new THREE.Mesh(flagPole, dark);
+    const pole = new THREE.Mesh(flagPole, made.aluminium);
     pole.position.y = 1.7;
+    const top = new THREE.Mesh(flagTop, dark);
+    top.position.y = 3.42;
+    f.add(top);
     const cloth = new THREE.Mesh(flagGeometry, keep(new THREE.MeshLambertMaterial({ color: flagColors[k], side: THREE.DoubleSide })));
     cloth.position.set(0.32, 2.2, 0);
     f.add(pole, cloth);

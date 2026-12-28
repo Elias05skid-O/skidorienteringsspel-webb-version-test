@@ -3,7 +3,7 @@
 // controls, the start and the finish from the course. A place's look (the kind of trees, how dense) comes from
 // its profile (places.js). Map pixel (x, y) is world (x · m, height, y · m), m the meters per pixel: north is -z.
 import * as THREE from '../vendor/three.min.js';
-import { linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, sunDirection } from './look.js';
+import { linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, roundedBox, madeMaterials } from './look.js';
 import { isWater } from '../water.js';
 import { TrailType } from '../course.js';
 import { isBlack, readBlackPrint } from './mapFeatures.js';
@@ -421,15 +421,37 @@ function deepSnow(heights, course, ground, lakes, kinds, m, width, height) {
       const x = c * cellMeters;
       const z = r * cellMeters;
       const d = out[i];
-      if (d <= 0.6) continue;
-      const share = d >= 7 ? 1 : ((d - 0.6) / 6.4) ** 2 * (3 - 2 * ((d - 0.6) / 6.4));
+      if (d <= 0.2) continue;
+      // Right beside a trail the snow stands up steeply (the trail lies down in it, a clear edge), then on.
+      const f = Math.min(1, (d - 0.2) / 2.8);
+      const share = f * f * (3 - 2 * f);
       // Drifts some 40 m across, with mounds of 20 and 10 m in them (the noise's octaves); the small ripples are
       // in the snow's surface (snowSurface). On a lake, thinner and flatter.
       const lake = lakes.label[at(c, r)] >= 0;
-      const depth = lake ? 0.08 + 0.12 * valueNoise(x / 25, z / 25, 3) : 0.15 + 0.6 * valueNoise(x / 40, z / 40, 1);
+      // Off the trails a little bumpy too (some 7 m across, a hand high), as untouched snow on uneven ground.
+      const depth = lake ? 0.08 + 0.12 * valueNoise(x / 25, z / 25, 3)
+        : 0.25 + 0.55 * valueNoise(x / 40, z / 40, 1) + 0.22 * (smoothNoise(x / 7, z / 7) - 0.5);
       grid[i] += depth * share;
     }
   }
+}
+
+/** One octave of smooth value noise, from 0 to 1 (cheaper than valueNoise's three). */
+function smoothNoise(x, y) {
+  const hash = (i, j) => {
+    let h = (i * 374761393 + j * 668265263 + 1013904223) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const i = Math.floor(x);
+  const j = Math.floor(y);
+  let tx = x - i;
+  let ty = y - j;
+  tx = tx * tx * (3 - 2 * tx);
+  ty = ty * ty * (3 - 2 * ty);
+  const a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * tx;
+  const b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * tx;
+  return a + (b - a) * ty;
 }
 
 /** The size of the squares the big meshes are cut in (m): small enough that most are out of sight. */
@@ -812,22 +834,27 @@ function repeatingTexture(canvas) {
  * road with banks of snow at its sides; a narrow trail a soft track a little sunk in the snow.
  */
 const WIDE_SECTION = [
-  [-WIDE_METERS / 2 - 1.5, -0.1, 0], [-WIDE_METERS / 2 - 0.7, 0.4, 0.06], [-WIDE_METERS / 2 - 0.15, 0.12, 0.15],
+  [-WIDE_METERS / 2 - 1.5, 0.05, 0], [-WIDE_METERS / 2 - 0.7, 0.45, 0.06], [-WIDE_METERS / 2 - 0.15, 0.14, 0.15],
   [-WIDE_METERS / 2, 0.04, 0.2], [-WIDE_METERS / 4, 0.06, 0.35], [0, 0.07, 0.5], [WIDE_METERS / 4, 0.06, 0.65],
-  [WIDE_METERS / 2, 0.04, 0.8], [WIDE_METERS / 2 + 0.15, 0.12, 0.85], [WIDE_METERS / 2 + 0.7, 0.4, 0.94],
-  [WIDE_METERS / 2 + 1.5, -0.1, 1],
+  [WIDE_METERS / 2, 0.04, 0.8], [WIDE_METERS / 2 + 0.15, 0.14, 0.85], [WIDE_METERS / 2 + 0.7, 0.45, 0.94],
+  [WIDE_METERS / 2 + 1.5, 0.05, 1],
 ];
+// A narrow trail lies down in the snow: its floor low, a clear edge each side where the snow stands up (a lip
+// pushed up by the groomer), then down onto the snow round it.
 const NARROW_SECTION = [
-  [-NARROW_METERS / 2 - 0.35, 0.02, 0], [-NARROW_METERS / 2, 0.12, 0.18], [-NARROW_METERS / 4, 0.04, 0.35],
-  [0, 0.06, 0.5], [NARROW_METERS / 4, 0.04, 0.65], [NARROW_METERS / 2, 0.12, 0.82], [NARROW_METERS / 2 + 0.35, 0.02, 1],
+  [-NARROW_METERS / 2 - 0.55, 0.05, 0], [-NARROW_METERS / 2 - 0.25, 0.24, 0.1], [-NARROW_METERS / 2 - 0.05, 0.16, 0.18],
+  [-NARROW_METERS / 2 + 0.05, 0.03, 0.22], [-NARROW_METERS / 4, 0.02, 0.35], [0, 0.03, 0.5], [NARROW_METERS / 4, 0.02, 0.65],
+  [NARROW_METERS / 2 - 0.05, 0.03, 0.78], [NARROW_METERS / 2 + 0.05, 0.16, 0.82], [NARROW_METERS / 2 + 0.25, 0.24, 0.9],
+  [NARROW_METERS / 2 + 0.55, 0.05, 1],
 ];
 /** The banks of a wide trail come down to nothing this near (m) a junction or an end, so one can get through. */
 const BANK_FADE_METERS = 9;
 /** A snowmobile track: about as wide as the machine, soft at the edges. */
 const SCOOTER_METERS = 2.4;
 const SCOOTER_SECTION = [
-  [-SCOOTER_METERS / 2 - 0.4, 0.02, 0], [-SCOOTER_METERS / 2, 0.14, 0.14], [-SCOOTER_METERS / 4, 0.05, 0.32],
-  [0, 0.06, 0.5], [SCOOTER_METERS / 4, 0.05, 0.68], [SCOOTER_METERS / 2, 0.14, 0.86], [SCOOTER_METERS / 2 + 0.4, 0.02, 1],
+  [-SCOOTER_METERS / 2 - 0.5, 0.05, 0], [-SCOOTER_METERS / 2 - 0.15, 0.22, 0.1], [-SCOOTER_METERS / 2 + 0.05, 0.05, 0.16],
+  [-SCOOTER_METERS / 4, 0.04, 0.32], [0, 0.05, 0.5], [SCOOTER_METERS / 4, 0.04, 0.68], [SCOOTER_METERS / 2 - 0.05, 0.05, 0.84],
+  [SCOOTER_METERS / 2 + 0.15, 0.22, 0.9], [SCOOTER_METERS / 2 + 0.5, 0.05, 1],
 ];
 
 /** The trails: along the trail network's edges, wide or narrow as the map has them, each with its cross-section. */
@@ -1728,14 +1755,19 @@ function courseMarks(course, heightAt, m, keep) {
   const flagTexture = keep(new THREE.CanvasTexture(flagCanvas));
   flagTexture.colorSpace = THREE.SRGBColorSpace;
   const flagMaterial = keep(new THREE.MeshLambertMaterial({ map: flagTexture, side: THREE.DoubleSide }));
-  const poleMaterial = keep(new THREE.MeshLambertMaterial({ color: 0x777777 }));
+  const made = madeMaterials(keep);
+  const poleMaterial = made.aluminium;
   // A ski-O control: the flag (a prism of three orange and white squares) hung on a stand beside the trail, the
   // punching unit (orange, with its red light) on a stake, and a plate with the control's number, as at a race.
   const flagGeometry = keep(new THREE.PlaneGeometry(0.4, 0.4));
-  const poleGeometry = keep(new THREE.CylinderGeometry(0.02, 0.025, 1.6, 6));
-  const armGeometry = keep(new THREE.CylinderGeometry(0.012, 0.012, 0.45, 5));
-  const unitGeometry = keep(new THREE.BoxGeometry(0.09, 0.13, 0.05));
-  const unitMaterial = keep(new THREE.MeshLambertMaterial({ color: 0xf07a12 }));
+  const poleGeometry = keep(new THREE.CylinderGeometry(0.02, 0.025, 1.6, 10));
+  const armGeometry = keep(new THREE.CylinderGeometry(0.012, 0.012, 0.45, 8));
+  // The punching unit: a rounded orange box, with the hole for the chip in black.
+  const unitGeometry = keep(roundedBox(0.09, 0.13, 0.05, 0.012));
+  const unitMaterial = made.orange;
+  const holeGeometry = keep(new THREE.CylinderGeometry(0.016, 0.016, 0.012, 12));
+  const capGeometry = keep(new THREE.SphereGeometry(0.03, 10, 6));
+  const clampGeometry = keep(roundedBox(0.06, 0.05, 0.06, 0.01));
   const lightMaterial = keep(new THREE.MeshBasicMaterial({ color: 0xff2a2a }));
   const lightGeometry = keep(new THREE.SphereGeometry(0.012, 6, 4));
   const stakeGeometry = keep(new THREE.CylinderGeometry(0.018, 0.018, 1.1, 6));
@@ -1747,7 +1779,12 @@ function courseMarks(course, heightAt, m, keep) {
     const arm = new THREE.Mesh(armGeometry, poleMaterial);
     arm.rotation.z = Math.PI / 2;
     arm.position.set(0.2, 1.55, 0);
-    stand.add(pole, arm);
+    // A cap on the pole, and the clamp that holds the arm.
+    const cap = new THREE.Mesh(capGeometry, made.darkMetal);
+    cap.position.y = 1.61;
+    const clamp = new THREE.Mesh(clampGeometry, made.darkMetal);
+    clamp.position.y = 1.55;
+    stand.add(pole, arm, cap, clamp);
     for (let k = 0; k < 3; k++) {
       const flag = new THREE.Mesh(flagGeometry, flagMaterial);
       const angle = (k / 3) * Math.PI * 2;
@@ -1766,7 +1803,12 @@ function courseMarks(course, heightAt, m, keep) {
       side: THREE.DoubleSide }));
     const plate = new THREE.Mesh(plateGeometry, plateMaterial);
     plate.position.set(-0.6, 0.98, 0.03);
-    stand.add(stake, unit, light, plate);
+    const hole = new THREE.Mesh(holeGeometry, made.plastic);
+    hole.rotation.x = Math.PI / 2;
+    hole.position.set(-0.6, 1.13, 0.026);
+    const holder = new THREE.Mesh(clampGeometry, made.darkMetal);
+    holder.position.set(-0.6, 1.05, -0.01);
+    stand.add(stake, unit, light, plate, hole, holder);
     stand.position.set(p.x * m, heightAt(p.x, p.y), p.y * m);
     stand.rotation.y = index * 1.7;
     group.add(stand);
@@ -1774,12 +1816,23 @@ function courseMarks(course, heightAt, m, keep) {
   // Arches: two posts and a banner, across the way from the start to the first control (and into the finish).
   const arch = (p, toward, text) => {
     const a = new THREE.Group();
-    const post = keep(new THREE.CylinderGeometry(0.08, 0.08, 3.6, 8));
-    const postMaterial = keep(new THREE.MeshLambertMaterial({ color: 0x333333 }));
+    // Posts of aluminium truss-like tube on wide feet, a bar along the banner's top and bottom.
+    const post = keep(new THREE.CylinderGeometry(0.08, 0.09, 3.6, 12));
+    const postMaterial = made.darkMetal;
+    const foot = keep(roundedBox(0.6, 0.06, 0.6, 0.02));
+    const bar = keep(new THREE.CylinderGeometry(0.035, 0.035, 6.1, 10));
     for (const side of [-1, 1]) {
       const pp = new THREE.Mesh(post, postMaterial);
       pp.position.set(side * 3, 1.8, 0);
-      a.add(pp);
+      const ff = new THREE.Mesh(foot, made.darkMetal);
+      ff.position.set(side * 3, 0.03, 0);
+      a.add(pp, ff);
+    }
+    for (const y of [2.53, 3.67]) {
+      const b = new THREE.Mesh(bar, made.aluminium);
+      b.rotation.z = Math.PI / 2;
+      b.position.set(0, y, 0);
+      a.add(b);
     }
     // Two sides, each with the text the right way round.
     const bannerGeometry = keep(new THREE.PlaneGeometry(6, 1.1));

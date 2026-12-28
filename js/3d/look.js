@@ -567,3 +567,43 @@ export function gradeColours(renderer) {
   renderer.toneMapping = THREE.CustomToneMapping;
   renderer.toneMappingExposure = 1.1;
 }
+
+/**
+ * A box with rounded edges and corners (radius r), as made things are: their edges catch the light. Centred on
+ * its middle, w across, h up, d deep. Few segments: a few hundred triangles at most.
+ */
+export function roundedBox(w, h, d, r) {
+  r = Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001);
+  const shape = new THREE.Shape();
+  const x = -w / 2 + r;
+  const y = -h / 2 + r;
+  const iw = w - 2 * r;
+  const ih = h - 2 * r;
+  shape.moveTo(x, y - r);
+  shape.lineTo(x + iw, y - r);
+  shape.quadraticCurveTo(x + iw + r, y - r, x + iw + r, y);
+  shape.lineTo(x + iw + r, y + ih);
+  shape.quadraticCurveTo(x + iw + r, y + ih + r, x + iw, y + ih + r);
+  shape.lineTo(x, y + ih + r);
+  shape.quadraticCurveTo(x - r, y + ih + r, x - r, y + ih);
+  shape.lineTo(x - r, y);
+  shape.quadraticCurveTo(x - r, y - r, x, y - r);
+  const g = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(0.0001, d - 2 * r), bevelEnabled: true, bevelThickness: r, bevelSize: 0, bevelSegments: 2,
+    curveSegments: 3,
+  });
+  g.center();
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Materials for made things: painted metal, aluminium, black plastic (PBR: how rough, how metallic). */
+export function madeMaterials(keep) {
+  return {
+    aluminium: keep(new THREE.MeshStandardMaterial({ color: 0xc4c9cf, roughness: 0.35, metalness: 0.8 })),
+    darkMetal: keep(new THREE.MeshStandardMaterial({ color: 0x2a2e34, roughness: 0.45, metalness: 0.6 })),
+    plastic: keep(new THREE.MeshStandardMaterial({ color: 0x1c1f24, roughness: 0.6, metalness: 0 })),
+    white: keep(new THREE.MeshStandardMaterial({ color: 0xf1f1ef, roughness: 0.5, metalness: 0 })),
+    orange: keep(new THREE.MeshStandardMaterial({ color: 0xf07a12, roughness: 0.45, metalness: 0 })),
+  };
+}
