@@ -2,6 +2,7 @@
 // compass on the map holder, and sounds (the skis on the snow, the beep of the punching unit at a control).
 import * as THREE from '../vendor/three.min.js';
 import { roundedBox, madeMaterials } from './look.js';
+import { useAudio, releaseAudio } from '../music.js';
 
 /** Falling snow in a box round the eyes, drifting a little in the wind. */
 export class Snowfall {
@@ -95,16 +96,16 @@ export class RaceSounds {
     this.context = null;
   }
 
-  /** Audio may start only after a key press or a tap. */
+  /** Audio may start only after a key press or a tap. (The sound context is the music's, made beforehand.) */
   wake() {
     if (this.context) {
-      if (this.context.state === 'suspended') this.context.resume();
+      if (this.context.state === 'suspended') this.context.resume().catch(() => {});
       return;
     }
-    const AudioContext = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContext) return;
-    this.context = new AudioContext();
+    this.context = useAudio();
+    if (!this.context) return;
     const c = this.context;
+    if (c.state === 'suspended') c.resume().catch(() => {});
     // The skis: noise, filtered to a soft swish, louder the faster one goes.
     const buffer = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
     const data = buffer.getChannelData(0);
@@ -150,7 +151,14 @@ export class RaceSounds {
   }
 
   dispose() {
-    this.context?.close();
+    if (!this.context) return;
+    try {
+      this.noise.stop();
+    } catch {
+      // Already stopped.
+    }
+    this.swish.disconnect();
+    releaseAudio();
     this.context = null;
   }
 }

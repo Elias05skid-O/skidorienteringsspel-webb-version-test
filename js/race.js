@@ -32,6 +32,8 @@ export const SkiingMode = {
     beta: 'Spåren läses in från kartan, så i vissa korsningar går det inte att svänga än.' },
 };
 
+/** The size (pixels) of the map on the 3D map holder: the 3D view's HOLDER_PIXELS. */
+const HOLDER_MAP_PIXELS = 1024;
 /** How quickly the drawn arrow turns after the skier's heading (see turnShownHeading): its time constant, s. */
 const ARROW_SMOOTH_SECONDS = 0.18;
 /** A turn sharper than this (radians, as turning back) is shown at once. */
@@ -559,9 +561,13 @@ class Race {
   }
 
   resize() {
-    const ratio = window.devicePixelRatio || 1;
     const w = this.mapBox.clientWidth;
     const h = this.mapBox.clientHeight;
+    // In 3D the map is seen only on the map holder, its middle square copied at HOLDER_MAP_PIXELS: drawn no
+    // sharper than that (on a sharp screen the full drawing would be some four times the work, every frame).
+    const ratio = this.firstPerson
+      ? Math.min(window.devicePixelRatio || 1, Math.max(1, HOLDER_MAP_PIXELS / Math.max(1, Math.min(w, h))))
+      : window.devicePixelRatio || 1;
     this.width = w;
     this.height = h;
     this.canvas.width = Math.round(w * ratio);
@@ -1659,6 +1665,14 @@ class Race {
     this.moveCamera();
     const g = this.g;
     g.setTransform(1, 0, 0, 1, 0, 0);
+    // In 3D only the middle square is seen (on the map holder): nothing outside it is drawn.
+    g.save();
+    if (this.firstPerson) {
+      const side = Math.min(this.canvas.width, this.canvas.height);
+      g.beginPath();
+      g.rect((this.canvas.width - side) / 2, (this.canvas.height - side) / 2, side, side);
+      g.clip();
+    }
     g.fillStyle = 'rgb(235, 243, 250)';
     g.fillRect(0, 0, this.canvas.width, this.canvas.height);
     g.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
@@ -1686,6 +1700,7 @@ class Race {
     if (this.clickTarget) this.drawMoveTarget(g, this.mapToScreen(this.clickTarget));
     this.drawArrow(g, this.mapToScreen(this.skier.position), (this.shownHeading ?? this.skier.heading) - this.cameraTurn,
       this.color);
+    g.restore();
     this.drawPanels();
   }
 

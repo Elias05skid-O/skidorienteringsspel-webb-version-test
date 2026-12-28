@@ -66,6 +66,9 @@ export class Edge {
   }
 }
 
+/** The size (map pixels) of the squares nearest() looks in. */
+const NEAR_CELL = 40;
+
 export class TrailGraph {
   /** @param data the "graph" of course.json: nodes [[x, y]] and edges [[from, to, [x0, y0, x1, y1, …]]] */
   constructor(data) {
@@ -86,15 +89,85 @@ export class TrailGraph {
     return this.nodeEdges[node];
   }
 
-  /** The nearest place on any edge: {edge, distance, gap}, or null if there are no edges. */
+  /**
+   * The nearest place on any edge: {edge, distance, gap}, or null if there are no edges. Asked every frame (in
+   * 3D, off the trails), so only the edges near p are looked at (see nearIndex): the answer is the same as when
+   * every edge is.
+   */
   nearest(p) {
+    if (this.edges.length === 0) return null;
+    const index = this.nearIndex();
+    const { cell, columns, rows, cells } = index;
+    const cx = Math.floor(p.x / cell);
+    const cy = Math.floor(p.y / cell);
+    for (let ring = 1; ; ring *= 2) {
+      const x0 = Math.max(0, cx - ring);
+      const x1 = Math.min(columns - 1, cx + ring);
+      const y0 = Math.max(0, cy - ring);
+      const y1 = Math.min(rows - 1, cy + ring);
+      const all = x0 === 0 && y0 === 0 && x1 === columns - 1 && y1 === rows - 1;
+      if (all) return this.nearestOf(this.edges.map((_, e) => e), p);
+      const seen = new Set();
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) for (const e of cells[y * columns + x]) seen.add(e);
+      }
+      if (seen.size === 0) continue;
+      const best = this.nearestOf([...seen].sort((a, b) => a - b), p);
+      // Every bit of trail within this of p is in the cells looked at: nothing outside them is nearer.
+      // (No trail lies past the map's own edge squares, so they bound nothing.)
+      const sure = Math.min(x0 === 0 ? Infinity : p.x - x0 * cell, x1 === columns - 1 ? Infinity : (x1 + 1) * cell - p.x,
+        y0 === 0 ? Infinity : p.y - y0 * cell, y1 === rows - 1 ? Infinity : (y1 + 1) * cell - p.y);
+      if (best.gap <= sure) return best;
+    }
+  }
+
+  /** The nearest place on the edges given (in their order): as nearest, over these edges only. */
+  nearestOf(list, p) {
     let best = null;
-    this.edges.forEach((edge, e) => {
+    for (const e of list) {
+      const edge = this.edges[e];
       const distance = edge.project(p, 0, Infinity);
       const gap = dist(edge.pointAt(distance), p);
       if (best === null || gap < best.gap) best = { edge: e, distance, gap };
-    });
+    }
     return best;
+  }
+
+  /** Which edges pass through each square (NEAR_CELL map pixels) of the map: made the first time it is needed. */
+  nearIndex() {
+    if (this.index) return this.index;
+    let maxX = 0;
+    let maxY = 0;
+    for (const edge of this.edges) {
+      for (const q of edge.points) {
+        maxX = Math.max(maxX, q.x);
+        maxY = Math.max(maxY, q.y);
+      }
+    }
+    const cell = NEAR_CELL;
+    const columns = Math.floor(Math.max(0, maxX) / cell) + 1;
+    const rows = Math.floor(Math.max(0, maxY) / cell) + 1;
+    const cells = Array.from({ length: columns * rows }, () => []);
+    const clamp = (v, n) => Math.max(0, Math.min(n - 1, v));
+    this.edges.forEach((edge, e) => {
+      const pts = edge.points;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[i];
+        const xa = clamp(Math.floor(Math.min(a.x, b.x) / cell), columns);
+        const xb = clamp(Math.floor(Math.max(a.x, b.x) / cell), columns);
+        const ya = clamp(Math.floor(Math.min(a.y, b.y) / cell), rows);
+        const yb = clamp(Math.floor(Math.max(a.y, b.y) / cell), rows);
+        for (let y = ya; y <= yb; y++) {
+          for (let x = xa; x <= xb; x++) {
+            const list = cells[y * columns + x];
+            if (list[list.length - 1] !== e) list.push(e);
+          }
+        }
+      }
+    });
+    this.index = { cell, columns, rows, cells };
+    return this.index;
   }
 }
 

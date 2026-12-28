@@ -57,6 +57,34 @@ let nextBar = 0;
 let barIndex = 0;
 let loop = 0;
 const listeners = new Set();
+/** How many others (the 3D race's sounds) play through the same sound context. */
+let users = 0;
+
+/**
+ * The game's one sound context (music and the race's sounds share it). Making one takes a long moment (some
+ * 250 ms, the sound card opened), so it is made beforehand, when the page has nothing else to do, not on the
+ * first key press, when the race has begun; it waits quiet (suspended) until a press lets it play.
+ */
+export function sharedAudio() {
+  if (!ctx) {
+    const Context = window.AudioContext ?? window.webkitAudioContext;
+    if (!Context) return null;
+    ctx = new Context();
+  }
+  return ctx;
+}
+
+/** The shared sound context for another than the music (see sharedAudio); give it back with releaseAudio. */
+export function useAudio() {
+  const c = sharedAudio();
+  if (c) users++;
+  return c;
+}
+
+export function releaseAudio() {
+  users = Math.max(0, users - 1);
+  if (users === 0 && !enabled && ctx) ctx.suspend().catch(() => {});
+}
 
 /** Starts listening for the first press (when the browser lets sound play) and for M. Call once. */
 export function setupMusic() {
@@ -65,6 +93,9 @@ export function setupMusic() {
   };
   window.addEventListener('pointerdown', first);
   window.addEventListener('keydown', first);
+  // The sound context made while nothing else is going on (see sharedAudio).
+  const idle = window.requestIdleCallback ?? ((f) => setTimeout(f, 1500));
+  idle(() => { if (sharedAudio() && !master) build(); }, { timeout: 4000 });
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'KeyM' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select')) return;
@@ -74,7 +105,7 @@ export function setupMusic() {
   document.addEventListener('visibilitychange', () => {
     if (!ctx) return;
     if (document.hidden) ctx.suspend().catch(() => {});
-    else if (enabled) ctx.resume().catch(() => {});
+    else if (enabled || users > 0) ctx.resume().catch(() => {});
   });
 }
 
@@ -140,12 +171,8 @@ function readChoice() {
 let echo = null;
 
 function start() {
-  if (!ctx) {
-    const Context = window.AudioContext ?? window.webkitAudioContext;
-    if (!Context) return;
-    ctx = new Context();
-    build();
-  }
+  if (!sharedAudio()) return;
+  if (!master) build();
   ctx.resume().catch(() => {});
   const t = ctx.currentTime;
   master.gain.cancelScheduledValues(t);
@@ -169,7 +196,7 @@ function stop() {
   clearInterval(timer);
   timer = null;
   setTimeout(() => {
-    if (!enabled) ctx.suspend().catch(() => {});
+    if (!enabled && users === 0) ctx.suspend().catch(() => {});
   }, FADE * 1000 + 100);
 }
 

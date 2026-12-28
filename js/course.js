@@ -71,7 +71,10 @@ async function load(id) {
   setTimeout(() => course.isBlocked(0, 0), 200);
   // The sharper map for zooming in is larger: the game starts without it and uses it once it has come.
   if (data.detail) {
-    loadImage(base + data.detail).then((image) => { course.detail = image; }).catch(() => {});
+    // Unpacked beforehand, away from the game (a large JPEG unpacked when first drawn halts the race some 80 ms).
+    loadImage(base + data.detail)
+      .then((image) => (window.createImageBitmap ? createImageBitmap(image).catch(() => image) : image))
+      .then((image) => { course.detail = image; }).catch(() => {});
   }
   return course;
 }
