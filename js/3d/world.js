@@ -3,7 +3,7 @@
 // controls, the start and the finish from the course. A place's look (the kind of trees, how dense) comes from
 // its profile (places.js). Map pixel (x, y) is world (x · m, height, y · m), m the meters per pixel: north is -z.
 import * as THREE from '../vendor/three.min.js';
-import { linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, roundedBox, madeMaterials } from './look.js';
+import { ATLAS, TREE_DETAIL_METERS, treeAtlas, linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, roundedBox, madeMaterials } from './look.js';
 import { isWater } from '../water.js';
 import { TrailType } from '../course.js';
 import { isBlack, readBlackPrint } from './mapFeatures.js';
@@ -1003,93 +1003,109 @@ function crownShare(kind) {
   return (kind === 'pine' ? 0.11 : 0.24) * 0.9 + 0.02;
 }
 
-/** The trees' colours, as in photos of a winter forest (sRGB, made linear for the vertex colours). */
-const SPRUCE_NEEDLES = linear([0.12, 0.24, 0.13]);
-const PINE_NEEDLES = linear([0.2, 0.32, 0.15]);
-const SNOW_ON_BRANCHES = linear([0.9, 0.93, 0.97]);
-const BARK = linear([0.33, 0.27, 0.22]);
-const PINE_BARK_HIGH = linear([0.62, 0.38, 0.22]);
 
-/** A tree's shape, 1 m high, with colours: a spruce (cones down to the snow) or a pine (a crown up high). */
+/**
+ * A tree, 1 m high, made of cards with the trees' picture on them (treeAtlas): a spruce of branches, each a card
+ * with a painted branch (needles, twigs, snow on top), set round the trunk in tiers, drooping, longer towards the
+ * bottom, each tier turned from the one below; a pine of a long trunk and a crown of tufts high up. About as
+ * many triangles as a plain cone tree, but a tree to look at. Non-indexed, with uv and colours (white: the
+ * picture's own, a little darker inside the crown).
+ */
 function treeGeometry(kind, keep, variant = 0) {
-  const parts = [];
-  // Each variant a little different: its layers wider or narrower, higher or lower, more or less snow.
   let seed = 9173 + variant * 7919 + (kind === 'pine' ? 31 : 0);
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const vary = (v, by) => (variant ? v * (1 + (random() - 0.5) * 2 * by) : v);
-  const snowLine = variant ? 0.3 + random() * 0.25 : 0.4;
-  const colored = (geometry, color) => {
-    const n = geometry.attributes.position.count;
-    const colors = new Float32Array(n * 3);
-    const positions = geometry.attributes.position.array;
-    for (let i = 0; i < n; i++) {
-      // Snow on the upper side: lighter towards the top of each part.
-      const c = color(positions[i * 3 + 1]);
-      colors.set(c, i * 3);
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const colors = [];
+  /** A card: corners a, b, c, d (in turn), its picture's region, its normal, a shade at the inner (a, d) end. */
+  const card = (a, b, c, d, [u0, v0, u1, v1], normal, inner = 1) => {
+    const corner = [[a, u0, v0, inner], [b, u1, v0, 1], [c, u1, v1, 1], [d, u0, v1, inner]];
+    for (const k of [0, 1, 2, 0, 2, 3]) {
+      const [q, u, v, shade] = corner[k];
+      positions.push(q[0], q[1], q[2]);
+      normals.push(normal[0], normal[1], normal[2]);
+      uvs.push(u, v);
+      colors.push(shade, shade, shade);
     }
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    parts.push(geometry.index ? geometry.toNonIndexed() : geometry);
   };
-  // A layer of branches: not a plain cone but hanging (the middle sags in: a concave side), its tips at the
-  // bottom uneven, some reaching further and lower than the next, and shaded smoothly (normals shared round
-  // it), so the light goes softly round the tree, not in flat facets.
-  const branches = (radius, height, segments) => {
-    // A point at the top, a ring in the middle (sagging in), a ring of tips at the bottom: 3 triangles a side,
-    // as many as a plain cone with its base.
-    const positions = [0, height / 2, 0];
-    const turn = random() * Math.PI * 2;
-    for (let k = 0; k < segments; k++) {
-      const a = turn + (k / segments) * Math.PI * 2;
-      positions.push(Math.cos(a) * radius * 0.43, height * -0.06, Math.sin(a) * radius * 0.43);
+  const trunk = (top, radius, region) => {
+    const sides = 5;
+    for (let k = 0; k < sides; k++) {
+      const a0 = (k / sides) * Math.PI * 2;
+      const a1 = ((k + 1) / sides) * Math.PI * 2;
+      const n = [Math.cos((a0 + a1) / 2), 0, Math.sin((a0 + a1) / 2)];
+      card([Math.cos(a0) * radius, 0, Math.sin(a0) * radius], [Math.cos(a1) * radius, 0, Math.sin(a1) * radius],
+        [Math.cos(a1) * radius * 0.5, top, Math.sin(a1) * radius * 0.5], [Math.cos(a0) * radius * 0.5, top, Math.sin(a0) * radius * 0.5],
+        region, n);
     }
-    for (let k = 0; k < segments; k++) {
-      const a = turn + ((k + (random() - 0.5) * 0.3) / segments) * Math.PI * 2;
-      const t = (random() - 0.5) * 0.3 + (k % 2 ? 0.08 : -0.04);
-      positions.push(Math.cos(a) * radius * (1 + t), -height / 2 - height * (0.04 + t * 0.25), Math.sin(a) * radius * (1 + t));
-    }
-    const index = [];
-    for (let k = 0; k < segments; k++) {
-      const m0 = 1 + k;
-      const m1 = 1 + ((k + 1) % segments);
-      const b0 = 1 + segments + k;
-      const b1 = 1 + segments + ((k + 1) % segments);
-      index.push(0, m1, m0, m0, m1, b1, m0, b1, b0);
-    }
-    const cone = new THREE.BufferGeometry();
-    cone.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    cone.setIndex(index);
-    cone.computeVertexNormals();
-    return cone;
   };
-  const trunk = (top, radius) => {
-    const t = new THREE.CylinderGeometry(radius * 0.7, radius, top, 5, 1, true);
-    t.translate(0, top / 2, 0);
-    colored(t, (py) => (kind === 'pine' && py > top * 0.45 ? PINE_BARK_HIGH : BARK));
+  /** A branch from the trunk at height y, out to `reach`, at angle a, drooping, `wide` across. */
+  const branch = (y, reach, angle, wide, region, droop) => {
+    const cx = Math.cos(angle);
+    const cz = Math.sin(angle);
+    // Across the branch, level, and a little tilted up at the far side (so it has some body).
+    const sx = -cz;
+    const sz = cx;
+    const tip = [cx * reach, y - reach * droop, cz * reach];
+    const base = [cx * 0.01, y + 0.01, cz * 0.01];
+    const w0 = wide * 0.35;
+    const w1 = wide;
+    const up = [cx * 0.35, 0.9, cz * 0.35];
+    card([base[0] - sx * w0, base[1], base[2] - sz * w0], [tip[0] - sx * w1, tip[1] + 0.01, tip[2] - sz * w1],
+      [tip[0] + sx * w1, tip[1] - 0.01, tip[2] + sz * w1], [base[0] + sx * w0, base[1], base[2] + sz * w0],
+      [region[0], region[1], region[2], region[3]], up, 0.62);
   };
   if (kind === 'pine') {
-    trunk(0.8, 0.025);
-    // Slender, as the pines on the heaths round Arvidsjaur: a long bare trunk and a narrow crown.
-    const layers = [[0.58, 0.11, 0.18], [0.7, 0.095, 0.16], [0.82, 0.065, 0.15]];
-    for (const [y, r, h] of layers) {
-      const crown = branches(vary(r, 0.25), vary(h, 0.15), 5);
-      const off = variant ? (random() - 0.5) * 0.05 : 0;
-      crown.translate(off, y + h / 2, -off);
-      colored(crown, (py) => (py > y + h * (snowLine + 0.2) ? SNOW_ON_BRANCHES : PINE_NEEDLES));
+    trunk(0.86, 0.022, ATLAS.bark);
+    // The upper trunk orange, as a pine's.
+    const tufts = 13 + Math.floor(random() * 4);
+    for (let k = 0; k < tufts; k++) {
+      const y = 0.6 + random() * 0.36;
+      const a = random() * Math.PI * 2;
+      const d = 0.02 + random() * 0.09 * (1 - (y - 0.6) * 1.2);
+      const r = 0.07 + random() * 0.04;
+      const cx = Math.cos(a) * d;
+      const cz = Math.sin(a) * d;
+      // Each tuft two cards crossed.
+      for (const turn of [0, Math.PI / 2]) {
+        const sx = Math.cos(a + turn) * r;
+        const sz = Math.sin(a + turn) * r;
+        card([cx - sx, y - r * 0.6, cz - sz], [cx + sx, y - r * 0.6, cz + sz], [cx + sx, y + r * 0.6, cz + sz],
+          [cx - sx, y + r * 0.6, cz - sz], ATLAS.pineTuft, [Math.cos(a) * 0.5, 0.8, Math.sin(a) * 0.5]);
+      }
     }
   } else {
-    trunk(0.25, 0.03);
-    const layers = variant === 2
-      ? [[0.08, 0.2, 0.3], [0.3, 0.17, 0.28], [0.5, 0.13, 0.24], [0.68, 0.09, 0.2], [0.84, 0.05, 0.16]]
-      : [[0.1, 0.24, 0.38], [0.36, 0.18, 0.32], [0.6, 0.12, 0.26], [0.8, 0.06, 0.2]];
-    for (const [y, r, h] of layers) {
-      const cone = branches(vary(r, 0.15), vary(h, 0.1), 6);
-      cone.rotateY(random() * Math.PI);
-      cone.translate(0, y + h / 2, 0);
-      colored(cone, (py) => (py > y + h * (snowLine + 0.25) ? SNOW_ON_BRANCHES : SPRUCE_NEEDLES));
+    trunk(0.95, 0.03, ATLAS.bark);
+    const tiers = 8 + (variant === 2 ? 1 : 0);
+    const perTier = 4;
+    let turn = random() * Math.PI * 2;
+    for (let t = 0; t < tiers; t++) {
+      const h = t / tiers;
+      const y = 0.1 + h * 0.84;
+      // Longest at the bottom, to nothing at the top; a variant a little fuller or slimmer.
+      const reach = (0.27 - (variant === 1 ? 0.03 : 0)) * Math.pow(1 - h, 0.9) + 0.025;
+      turn += 2.4;
+      for (let k = 0; k < perTier; k++) {
+        const a = turn + (k / perTier) * Math.PI * 2 + (random() - 0.5) * 0.5;
+        const r = reach * (0.85 + random() * 0.3);
+        branch(y + (random() - 0.5) * 0.03, r, a, r * 0.42, ATLAS.spruceBranch, 0.45 + random() * 0.2);
+      }
+    }
+    // The top: a small tuft, two cards crossed.
+    for (const a of [0, Math.PI / 2]) {
+      const sx = Math.cos(a) * 0.04;
+      const sz = Math.sin(a) * 0.04;
+      const [u0, v0, u1, v1] = ATLAS.spruceBranch;
+      card([-sx, 0.9, -sz], [sx, 0.9, sz], [sx, 1.02, sz], [-sx, 1.02, -sz], [u0, v0, u1, v1], [0, 1, 0]);
     }
   }
-  // The parts' own smooth normals kept (not worked out again over the merged triangles, which would be flat).
-  return keep(mergeGeometries(parts));
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return keep(geometry);
 }
 
 function mergeGeometries(list) {
@@ -1169,6 +1185,16 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   const group = new THREE.Group();
   const material = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
   windInTrees(material);
+  // The trees themselves: cards with the trees' picture, cut out where it is clear (alpha test: no sorting, no
+  // blending, as cheap as solid), both sides seen.
+  const treeMaterial = keep(new THREE.MeshLambertMaterial({ map: keep(treeAtlas()), vertexColors: true, alphaTest: 0.45,
+    side: THREE.DoubleSide }));
+  windInTrees(treeMaterial, 'near');
+  // The simple trees: all of them in squares further off; in the near squares only those beyond the full ones.
+  const farMaterial = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
+  windInTrees(farMaterial);
+  const farBeyondMaterial = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
+  windInTrees(farBeyondMaterial, 'far');
   const shapes = {};
   for (const k of new Set([...kinds, 'spruce', 'pine'])) {
     for (let v = 0; v < TREE_VARIANTS; v++) shapes[v ? `${k}~${v}` : k] = treeGeometry(k, keep, v);
@@ -1265,7 +1291,9 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       const name = key.startsWith('young-') ? key.slice(6) : key;
       const base = name.split('~')[0];
       const shape = shapes[name];
-      const near = new THREE.InstancedMesh(shape, material, trees.length);
+      const near = new THREE.InstancedMesh(shape, small ? material : treeMaterial, trees.length);
+      // Trees before the ground: the snow's costlier shading is then skipped behind them.
+      if (!small) near.renderOrder = -1;
       trees.forEach(([x, y, z, size, turn], k) => {
         q.setFromAxisAngle(up, turn);
         const flat = key === 'tuft' || key === 'stump' ? 1 : 0.9;
@@ -1276,13 +1304,22 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       near.visible = false;
       group.add(near);
       let far = null;
+      let farBeyond = null;
       if (!small) {
         // The same places as the full trees (one list of where they stand for both).
-        far = new THREE.InstancedMesh(simple[base], material, trees.length);
+        far = new THREE.InstancedMesh(simple[base], farMaterial, trees.length);
+        far.renderOrder = -1;
         far.instanceMatrix = near.instanceMatrix;
         far.boundingSphere = near.boundingSphere;
         far.visible = false;
         group.add(far);
+        // The same again for a near square: only its trees beyond the full ones.
+        farBeyond = new THREE.InstancedMesh(simple[base], farBeyondMaterial, trees.length);
+        farBeyond.renderOrder = -1;
+        farBeyond.instanceMatrix = near.instanceMatrix;
+        farBeyond.boundingSphere = near.boundingSphere;
+        farBeyond.visible = false;
+        group.add(farBeyond);
       }
       // Shadows of the grown trees (young trees and small things cast none worth drawing).
       let shadow = null;
@@ -1294,7 +1331,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
         shadow.renderOrder = 1;
         group.add(shadow);
       }
-      square.parts.push({ near, far, shadow, small, nearTriangles: trianglesOf(near), farTriangles: trianglesOf(far) });
+      square.parts.push({ near, far, farBeyond, shadow, small, nearTriangles: trianglesOf(near), farTriangles: trianglesOf(far) });
     }
   };
   const dropSquare = (square) => {
@@ -1302,6 +1339,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       group.remove(part.near);
       part.near.dispose();
       if (part.far) group.remove(part.far);
+      if (part.farBeyond) group.remove(part.farBeyond);
       if (part.shadow) { group.remove(part.shadow); part.shadow.dispose(); }
     }
     square.parts = null;
@@ -1462,24 +1500,27 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     for (const sq of order) {
       for (const c of sq.parts) {
         show(c.shadow, sq.seen && !sq.behind && sq.distance < SHADOW_METERS);
-        if (sq.distance > reach || sq.behind || !sq.seen) { show(c.near, false); show(c.far, false); continue; }
+        if (sq.distance > reach || sq.behind || !sq.seen) { show(c.near, false); show(c.far, false); show(c.farBeyond, false); continue; }
         if (c.small) {
           const on = sq.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
           show(c.near, on);
           if (on) used += c.nearTriangles;
           continue;
         }
-        const near = sq.distance < FULL_TREES_METERS;
-        const cost = near ? c.nearTriangles : c.farTriangles;
+        // A square with some of it within TREE_DETAIL_METERS: its trees there in full, the rest simple.
+        const near = sq.distance < TREE_DETAIL_METERS;
+        const cost = near ? c.nearTriangles + c.farTriangles : c.farTriangles;
         if (used + cost > TREE_TRIANGLE_BUDGET) {
           full = true;
           hidden++;
           show(c.near, false);
           show(c.far, false);
+          show(c.farBeyond, false);
           continue;
         }
         used += cost;
         show(c.near, near);
+        show(c.farBeyond, near);
         show(c.far, !near);
       }
     }
@@ -1521,28 +1562,46 @@ const FULL_TREES_METERS = 40;
 /** Young trees, stumps and tufts are drawn only this near (m). */
 const SMALL_THINGS_METERS = 30;
 
-/** A tree far off: one cone (dark, snow on top) on a short trunk, as high and wide as the full one. */
+/**
+ * A tree far off: solid (no cut-out picture: far trees are many, and cut-outs cost on every one), a spruce two
+ * tiers of hanging branches, a pine a crown up high on a trunk, dark green with snow on top, as high and wide as
+ * the full one.
+ */
 function farTreeGeometry(kind, keep) {
   const pine = kind === 'pine';
-  const [y, r, h] = pine ? [0.56, 0.1, 0.44] : [0.1, 0.22, 0.9];
-  const cone = new THREE.ConeGeometry(r, h, 5, 1, true);
-  cone.translate(0, y + h / 2, 0);
-  const n = cone.attributes.position.count;
-  const colors = new Float32Array(n * 3);
-  const positions = cone.attributes.position.array;
-  for (let i = 0; i < n; i++) {
-    colors.set(positions[i * 3 + 1] > y + h * 0.7 ? SNOW_ON_BRANCHES : pine ? PINE_NEEDLES : SPRUCE_NEEDLES, i * 3);
-  }
-  cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const parts = [cone.toNonIndexed()];
+  const tiers = pine ? [[0.56, 0.11, 0.44]] : [[0.08, 0.25, 0.55], [0.45, 0.17, 0.57]];
+  const parts = [];
+  tiers.forEach(([y, r, h], tier) => {
+    const cone = new THREE.ConeGeometry(r, h, 5, 1, true);
+    // The rim droops lower than the cone's base at every other corner, as branches hang.
+    const p = cone.attributes.position;
+    for (let i = 0; i < p.count; i++) if (p.getY(i) < 0 && i % 2) p.setY(i, p.getY(i) - h * 0.08);
+    cone.translate(0, y + h / 2, 0);
+    const n = p.count;
+    const colors = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const top = tier === tiers.length - 1 && p.getY(i) > y + h * 0.75;
+      colors.set(top ? FAR_SNOW : pine ? FAR_PINE : FAR_SPRUCE, i * 3);
+    }
+    cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    parts.push(cone.toNonIndexed());
+  });
   if (pine) {
     const trunk = new THREE.CylinderGeometry(0.02, 0.025, 0.6, 3, 1, true);
     trunk.translate(0, 0.3, 0);
-    trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => PINE_BARK_HIGH[i % 3]), 3));
+    trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => FAR_PINE_BARK[i % 3]), 3));
     parts.push(trunk.toNonIndexed());
   }
-  return keep(mergeGeometries(parts));
+  const merged = mergeGeometries(parts);
+  merged.computeVertexNormals();
+  return keep(merged);
 }
+
+/** The far trees' colours, as the near trees' picture seen from afar (sRGB, made linear for the vertex colours). */
+const FAR_SPRUCE = linear([0.12, 0.22, 0.14]);
+const FAR_PINE = linear([0.17, 0.26, 0.14]);
+const FAR_SNOW = linear([0.55, 0.6, 0.62]);
+const FAR_PINE_BARK = linear([0.6, 0.37, 0.22]);
 
 /** A tuft of grass, sedge or heather through the snow, 1 m high: a few thin blades, straw yellow to brown. */
 function tuftGeometry(keep) {
