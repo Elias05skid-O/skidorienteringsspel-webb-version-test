@@ -216,10 +216,10 @@ export function readBlackPrint(rgba, width, height, metersPerPixel) {
     if (!changed) break;
   }
 
-  const { roads, powerLines: lines, fences } = straightLines(black, building, width, height, metersPerPixel, rgba);
+  const { roads, powerLines: lines, fences, moreFences } = straightLines(black, building, width, height, metersPerPixel, rgba);
   // Not through a built-up area (the olive green of settlements, with its rows of houses).
   const powerLines = lines.filter((line) => settledShare(rgba, width, height, line) < 0.2);
-  return { buildings, roads, powerLines, fences, building, road };
+  return { buildings, roads, powerLines, fences, moreFences, building, road };
 }
 
 /** The olive green of a built-up area (settlement) on the map. */
@@ -310,6 +310,8 @@ function straightLines(black, building, width, height, m, rgba) {
   const used = new Uint8Array(black.length);
   const minPixels = LINE_MIN_METERS / m;
   const fenceMin = FENCE_MIN_METERS / m;
+  // A line must have this many pixels to be looked at (fewer: too short for four of a fence's ticks).
+  const leastVotes = Math.max(fenceMin, FENCE_LEAST_PIXELS);
   const gap = LINE_GAP_METERS / m;
   const blackAt = (x, y) => {
     const ix = Math.round(x);
@@ -348,15 +350,18 @@ function straightLines(black, building, width, height, m, rgba) {
     }
     return top;
   };
-  for (let k = 0; k < votes.length; k++) if (votes[k] >= fenceMin) push(k, votes[k]);
-  for (let round = 0; round < LINE_ROUNDS; round++) {
+  for (let k = 0; k < votes.length; k++) if (votes[k] >= leastVotes) push(k, votes[k]);
+  // One round: the strongest line left, taken out and looked at; false when there are none left.
+  const step = (round) => {
+    // After the long lines, only fences: the weaker lines left are no roads or power lines.
+    const onlyFences = round >= LINE_ROUNDS;
     let best = -1;
     while (heap.length) {
       const [v, k] = pop();
       if (votes[k] === v) { best = k; break; }
-      if (votes[k] >= fenceMin) push(k, votes[k]);
+      if (votes[k] >= leastVotes) push(k, votes[k]);
     }
-    if (best < 0 || votes[best] < fenceMin) break;
+    if (best < 0 || votes[best] < leastVotes) return false;
     const a = Math.floor(best / rhos);
     const rho = (best % rhos) - diag;
     // Along the line: the direction (dx, dy) and the side (nx, ny).
@@ -367,10 +372,20 @@ function straightLines(black, building, width, height, m, rgba) {
     const ox = nx * rho;
     const oy = ny * rho;
     // The pieces of the line on the map, with gaps no longer than `gap`.
+    // (Only where the line is on the map: t from tLow to tHigh.)
+    let tLow = -diag;
+    let tHigh = diag;
+    for (const [o, d, size] of [[ox, dx, width], [oy, dy, height]]) {
+      if (Math.abs(d) < 1e-9) continue;
+      const ta = (-3 - o) / d;
+      const tb = (size + 2 - o) / d;
+      tLow = Math.max(tLow, Math.floor(Math.min(ta, tb)));
+      tHigh = Math.min(tHigh, Math.ceil(Math.max(ta, tb)));
+    }
     const runs = [];
     let start = null;
     let last = null;
-    for (let t = -diag; t <= diag; t++) {
+    for (let t = tLow; t <= tHigh; t++) {
       const x = ox + dx * t;
       const y = oy + dy * t;
       if (x < -1 || y < -1 || x > width || y > height) continue;
@@ -385,7 +400,7 @@ function straightLines(black, building, width, height, m, rgba) {
     }
     if (start !== null) runs.push([start, last]);
     // Take the line's pixels out of the vote, whatever it turns out to be.
-    for (let t = -diag; t <= diag; t++) {
+    for (let t = tLow; t <= tHigh; t++) {
       for (let s = -2; s <= 2; s++) {
         const ix = Math.round(ox + dx * t + nx * s);
         const iy = Math.round(oy + dy * t + ny * s);
@@ -397,6 +412,7 @@ function straightLines(black, building, width, height, m, rgba) {
     votes[best] = 0;
     for (const [t0, t1] of runs) {
       if (t1 - t0 < fenceMin) continue;
+      if (onlyFences && (t1 - t0) * m > FENCE_MAX_METERS) continue;
       // Thickness: the black across the line, on average.
       let across = 0;
       let samples = 0;
@@ -463,10 +479,10 @@ function straightLines(black, building, width, height, m, rgba) {
       // (A line across the whole map, as a north line, is no fence, whatever crosses it.)
       // (Nor a lake's shore: water along one side.)
       const fence = pylons || (t1 - t0) * m > FENCE_MAX_METERS || waterBeside(rgba, width, height, line)
-        ? null : fenceOf(sideHits, t0, m, thick);
+        || gardenBeside(rgba, width, height, line) ? null : fenceOf(sideHits, t0, m);
       if (fence) {
         fences.push({ ...line, ...fence });
-      } else if (!long) {
+      } else if (!long || onlyFences) {
         // Too short for a road or a power line.
       } else if (pylons && thick * m < RAILWAY_METERS) {
         powerLines.push({ ...line, pylons: pylons.map((t) => (t - t0) / (t1 - t0)) });
@@ -476,9 +492,23 @@ function straightLines(black, building, width, height, m, rgba) {
         thin.push({ ...line, angle: a, rho, ticks: ticks.map((t) => ({ x: ox + dx * t, y: oy + dy * t })) });
       }
     }
-  }
+    return true;
+  };
+  let round = 0;
+  while (round < LINE_ROUNDS && step(round)) round++;
+  let finished = round < LINE_ROUNDS;
   powerLines.push(...wireBundles(thin, angles, m, rgba, width, height));
-  return { roads, powerLines: joinPieces(powerLines, m), fences };
+  // The weaker lines, for fences only, later, a little at a time (while goOn() says so): the fences found then,
+  // and whether all are done. (The 3D world asks when the computer has time, after the race has started.)
+  const moreFences = (goOn) => {
+    const from = fences.length;
+    while (!finished && goOn()) {
+      if (round >= FENCE_ROUNDS || !step(round)) finished = true;
+      round++;
+    }
+    return { found: fences.slice(from), done: finished };
+  };
+  return { roads, powerLines: joinPieces(powerLines, m), fences: [...fences], moreFences };
 }
 
 /** A fence is at least this long (m) and at most this (one straight stretch) … */
@@ -493,16 +523,18 @@ const FENCE_TICK_RUN = 7;
 const FENCE_SPACING = [12, 45];
 /** A side black along more than this share of the line has another line beside it, not ticks. */
 const FENCE_SIDE_MOST = 0.3;
-/** A fence line this thick (m) or more, or with its ticks in pairs, is a high fence. */
-const HIGH_FENCE_METERS = 1.9;
 /** How many long lines are looked for on a map. */
 const LINE_ROUNDS = 90;
+/** … and then how many more, for fences only (shorter and weaker lines). */
+const FENCE_ROUNDS = 220;
+/** The fewest pixels on a line looked at. */
+const FENCE_LEAST_PIXELS = 45;
 
 /**
  * A fence, from the ticks out to each side along a line: ticks at even spacing on one side and (nearly) none
  * on the other. Returns { side (1 or -1, the side the ticks are on), high } or null.
  */
-function fenceOf(sideHits, t0, m, thick) {
+function fenceOf(sideHits, t0, m) {
   const ticksOf = (hits) => {
     const out = [];
     for (let k = 0; k < hits.length; k++) {
@@ -521,17 +553,24 @@ function fenceOf(sideHits, t0, m, thick) {
   for (const s of [0, 1]) {
     const mine = sides[s];
     const other = sides[1 - s];
-    if (mine.length < 5 || other.length > mine.length * 0.3) continue;
-    // Ticks in pairs (a high fence's two prongs): every other gap short.
+    if (mine.length < 4 || other.length > mine.length * 0.3) continue;
+    // Ticks in pairs (an impassable fence's, ISOM 518: two tags 0.6 mm apart every 2.5 mm, 9 and 37 m at
+    // 1:15 000 and, enlarged 1.5 times, at 1:10 000): about every other gap under half the long ones.
     const gaps = [];
-    for (let k = 1; k < mine.length; k++) gaps.push((mine[k] - mine[k - 1]) * m);
-    const sorted = [...gaps].sort((a, b) => a - b);
-    const shortGaps = gaps.filter((g) => g < 6 && g < sorted[Math.floor(sorted.length / 2)] * 0.5).length;
-    const paired = shortGaps >= gaps.length * 0.4;
-    const spots = paired ? mine.filter((_, k) => k === 0 || (mine[k] - mine[k - 1]) * m >= 6) : mine;
+    for (let k = 1; k < mine.length; k++) gaps.push(mine[k] - mine[k - 1]);
+    const long = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * 0.75)];
+    // (The short gaps all about as long, each between long ones: pairs, not ticks spaced unevenly.)
+    const shorts = gaps.map((g, k) => (g < long * 0.5 ? k : -1)).filter((k) => k >= 0);
+    const shortSorted = shorts.map((k) => gaps[k]).sort((a, b) => a - b);
+    const typicalShort = shortSorted[Math.floor(shortSorted.length / 2)];
+    const alike = shorts.every((k) => Math.abs(gaps[k] - typicalShort) <= typicalShort * 0.35 + 1);
+    const apart = shorts.every((k, j) => j === 0 || k - shorts[j - 1] >= 2);
+    const paired = gaps.length >= 3 && shorts.length >= gaps.length * 0.35 && alike && apart;
+    const spots = paired ? mine.filter((_, k) => k === 0 || mine[k] - mine[k - 1] >= long * 0.5) : mine;
     const even = evenSpacing(spots, m, FENCE_SPACING);
     if (!even) continue;
-    return { side: s === 0 ? 1 : -1, high: paired || thick * m >= HIGH_FENCE_METERS, posts: even.length };
+    // High (ISOM 518) by its paired ticks; how thick the line is drawn depends on the map's scale.
+    return { side: s === 0 ? 1 : -1, high: paired, posts: even.length };
   }
   return null;
 }
@@ -677,6 +716,19 @@ function wireBundles(thin, angles, m, rgba, width, height) {
 
 /** Whether a line has water (the map's blue) along much of one side, a few pixels out: a shore. */
 function waterBeside(rgba, width, height, line) {
+  return colourBeside(rgba, width, height, line, (r, g, b) => b > 170 && r < 120);
+}
+
+/**
+ * Whether a line has a private garden's olive (ISOM 527) along much of one side: its edge, with houses by it
+ * (no fence's ticks).
+ */
+function gardenBeside(rgba, width, height, line) {
+  return colourBeside(rgba, width, height, line, (r, g, b) => b < 110 && r > 100 && r < 215 && g > 110 && g < 215
+    && Math.abs(r - g) < 45);
+}
+
+function colourBeside(rgba, width, height, line, test) {
   const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
   const nx = -(line.y2 - line.y1) / length;
   const ny = (line.x2 - line.x1) / length;
@@ -689,7 +741,7 @@ function waterBeside(rgba, width, height, line) {
       if (x < 0 || y < 0 || x >= width || y >= height) continue;
       const i = (y * width + x) * 4;
       count++;
-      if (rgba[i + 2] > 170 && rgba[i] < 120) water++;
+      if (test(rgba[i], rgba[i + 1], rgba[i + 2])) water++;
     }
     if (count && water / count > 0.4) return true;
   }

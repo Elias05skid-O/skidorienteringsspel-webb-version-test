@@ -149,7 +149,31 @@ export function buildWorld(course, profile) {
   const onTop = new Set(bridges.flatMap((b) => b.over));
   group.add(chunkedAll(trailMeshes(course, (number) => (onTop.has(number) ? atTop : heightAt), m, keep, trails.kinds), keep));
   group.add(bridgeModels(bridges, course, trails.kinds, heightAt, atTop, m, keep));
-  group.add(chunkedAll(fenceModels(print.fences, heightAt, m, keep), keep));
+  // The fences: those read with the long lines now, the rest (shorter, weaker lines) when the computer has time,
+  // a little at a time, added as they are found. Their materials are made now (with a placeholder each, so that
+  // their programs are made at the start too, not when a fence first comes in sight).
+  const fenceLook = {
+    wood: keep(new THREE.MeshLambertMaterial({ vertexColors: true })),
+    wire: keep(new THREE.LineBasicMaterial({ color: 0x4a4d52 })),
+  };
+  const fences = new THREE.Group();
+  fences.add(...fencePlaceholders(fenceLook, keep));
+  fences.add(chunkedAll(fenceModels(print.fences, heightAt, m, keep, fenceLook), keep));
+  group.add(fences);
+  let stopped = false;
+  const idle = window.requestIdleCallback ?? ((f) => setTimeout(() => f({ timeRemaining: () => 6 }), 100));
+  const moreFences = (deadline) => {
+    if (stopped || !print.moreFences) return;
+    const { found, done } = print.moreFences(() => deadline.timeRemaining() > 4);
+    // (Done: what it kept of the map, for reading it, let go.)
+    if (done) print.moreFences = null;
+    if (found.length) {
+      print.fences.push(...found);
+      fences.add(chunkedAll(fenceModels(found, heightAt, m, keep, fenceLook), keep));
+    }
+    if (!done) idle(moreFences);
+  };
+  idle(moreFences);
   const trees = forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trails.kinds, ground3d);
   group.add(trees);
   group.add(chunkedAll(houses(print.buildings, heightAt, m, width, keep), keep));
@@ -171,7 +195,11 @@ export function buildWorld(course, profile) {
     skierGround: skierGround(bridges, heightAt, atTop, m),
     /** What was read off the map (for tests): the bridges and fences. */
     found: { bridges, fences: print.fences },
-    dispose() { for (const d of disposables) d.dispose(); },
+    dispose() {
+      stopped = true;
+      print.moreFences = null;
+      for (const d of disposables) d.dispose();
+    },
   };
 }
 
@@ -2224,7 +2252,18 @@ function bridgeModels(bridges, course, kinds, heightAt, atTop, m, keep) {
  * The fences the map shows: a small one wooden posts some 1.2 m high with two rails, a high one (game fence)
  * posts of 2.2 m with wire netting (lines) between them. One mesh and one set of lines for all, cut in squares.
  */
-function fenceModels(fences, heightAt, m, keep) {
+/** A fence mesh and wire set with nothing to show, so that their programs are made with the rest. */
+function fencePlaceholders(look, keep) {
+  const mesh = keep(new THREE.BufferGeometry());
+  mesh.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(9), 3));
+  mesh.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+  mesh.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(9), 3));
+  const wire = keep(new THREE.BufferGeometry());
+  wire.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+  return [new THREE.Mesh(mesh, look.wood), new THREE.LineSegments(wire, look.wire)];
+}
+
+function fenceModels(fences, heightAt, m, keep, look) {
   const group = new THREE.Group();
   if (!fences || fences.length === 0) return group;
   const parts = [];
@@ -2288,12 +2327,12 @@ function fenceModels(fences, heightAt, m, keep) {
   if (parts.length) {
     const merged = keep(mergeGeometries(parts));
     for (const p of parts) p.dispose();
-    group.add(new THREE.Mesh(merged, keep(new THREE.MeshLambertMaterial({ vertexColors: true }))));
+    group.add(new THREE.Mesh(merged, look.wood));
   }
   if (wires.length) {
     const lines = keep(new THREE.BufferGeometry());
     lines.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3));
-    group.add(new THREE.LineSegments(lines, keep(new THREE.LineBasicMaterial({ color: 0x4a4d52 }))));
+    group.add(new THREE.LineSegments(lines, look.wire));
   }
   return group;
 }
