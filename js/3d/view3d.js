@@ -141,6 +141,7 @@ export class FirstPersonView {
       ? '↑ åk  ·  mellanslag bromsa  ·  tryck ← → välj väg  ·  håll ← → gena  ·  ↓ vänd  ·  K läs kartan'
       : '↑ åk  ·  ← → styr  ·  mellanslag bromsa  ·  ↓ vänd  ·  K läs kartan  ·  T följ spåren';
     this.hintUntil = performance.now() + 8000;
+    this.warmUp();
     this.ready = true;
   }
 
@@ -185,6 +186,32 @@ export class FirstPersonView {
     this.finish.setSize(w, h);
   }
 
+  /**
+   * The ground, trails and houses all round the start sent to the graphics card now (drawn once each way into a
+   * tiny picture), not the first time one looks that way, which would stop the picture for a moment.
+   */
+  warmUp() {
+    const p = this.race.skier.position;
+    const m = this.course.metersPerPixel;
+    const camera = this.camera.clone();
+    camera.position.set(p.x * m, this.world.heightAt(p.x, p.y) + 1.7, p.y * m);
+    camera.fov = 100;
+    camera.aspect = 1.6;
+    camera.updateProjectionMatrix();
+    const target = new THREE.WebGLRenderTarget(8, 8);
+    const trees = this.world.group.children.filter((c) => c.userData.updateDetail);
+    trees.forEach((t) => { t.visible = false; });
+    this.renderer.setRenderTarget(target);
+    for (let k = 0; k < 4; k++) {
+      camera.rotation.set(-0.1, (k * Math.PI) / 2, 0);
+      camera.updateMatrixWorld();
+      this.renderer.render(this.scene, camera);
+    }
+    this.renderer.setRenderTarget(null);
+    trees.forEach((t) => { t.visible = true; });
+    target.dispose();
+  }
+
   /** The world as a wireframe: each object's triangles as lines, or back to the world as it looks. */
   wireframe(on) {
     if (on) {
@@ -221,17 +248,18 @@ export class FirstPersonView {
       grade: Number.isFinite(race.grade) ? race.grade : 0 });
     // Skating, the eyes go over to each side in turn.
     this.camera.position.set(p.x * m + Math.cos(heading) * sway, this.eyeY, p.y * m + Math.sin(heading) * sway);
-    const drawn = this.world.updateDetail?.(this.camera.position, this.place.sky.fogFar);
-    if (drawn && this.meter) {
-      this.meter.textContent = `Träd ${Math.round(drawn.triangles / 1000)}k / ${Math.round(drawn.budget / 1000)}k trianglar`
-        + (drawn.behind ? ` · ${drawn.behind} skogsbitar skymda` : '')
-        + (drawn.full ? ` · taket nått, ${drawn.hidden} skogsbitar längst bort dolda` : '');
-      this.meter.classList.toggle('full', drawn.full);
-    }
     // Looking a little down, more so downhill, as a skier looks at the way ahead.
     const ahead = this.world.heightAt(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
     const slope = Math.atan2(ahead - ground, 8);
     this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25);
+    this.camera.updateMatrixWorld();
+    const drawn = this.world.updateDetail?.(this.camera.position, this.place.sky.fogFar, this.camera);
+    if (drawn && this.meter) {
+      this.meter.textContent = `Skogsbitar byggda ${drawn.made} · träd ${Math.round(drawn.triangles / 1000)}k / ${Math.round(drawn.budget / 1000)}k trianglar`
+        + (drawn.behind ? ` · ${drawn.behind} skogsbitar skymda` : '')
+        + (drawn.full ? ` · taket nått, ${drawn.hidden} skogsbitar längst bort dolda` : '');
+      this.meter.classList.toggle('full', drawn.full);
+    }
     // Motion blur: from how much the view turned this frame, and the speed.
     const pitch = this.camera.rotation.x;
     if (this.lastLook) {

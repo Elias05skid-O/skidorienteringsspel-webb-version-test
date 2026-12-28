@@ -1135,23 +1135,58 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   };
   let lastEye = null;
   let lastSight = null;
+  const lookDirection = new THREE.Vector3();
   const stats = { triangles: 0, budget: TREE_TRIANGLE_BUDGET, full: false, hidden: 0, squares: 0, behind: 0 };
+  let lastLook = null;
   /**
-   * Each frame: the squares within sight (`reach`, where the fog hides all) are made, a few a frame (all at
-   * once the first time), and those far behind let go, so only what can be seen is kept. When the eye has moved
-   * a little, what is drawn is chosen again: the squares nearest the eye first, in full near it and simpler
-   * further off, as long as the triangles stay under TREE_TRIANGLE_BUDGET; the furthest are left out when there
-   * are more. Returns how many triangles are drawn and whether the budget was reached.
+   * Each frame: only what can be seen is made. A square of forest is made when it comes into sight (within
+   * `reach`, where the fog hides all, in the view's width with a margin for turning, and not hidden behind
+   * thick forest), the nearest first, as many as a few milliseconds a frame allow (all at once the first time);
+   * one that has been out of sight a moment is let go again. The squares right round the eye are always kept,
+   * so turning round shows forest at once. When the eye has moved or turned, what is drawn is chosen again: the
+   * squares in sight, nearest first, in full near and simpler further off, as long as the triangles stay under
+   * TREE_TRIANGLE_BUDGET. Returns how many triangles are drawn and whether the budget was reached.
+   * `camera`: the eyes (their way and width of view); without it all round is in sight.
    */
-  group.userData.updateDetail = (eye, reach = 400) => {
+  group.userData.updateDetail = (eye, reach = 400, camera = null) => {
     const first = lastEye === null;
     let changed = false;
+    const now = performance.now();
+    // The way one looks, and half the view's width (radians).
+    let lookX = 0;
+    let lookZ = -1;
+    let halfWidth = Math.PI;
+    if (camera) {
+      camera.getWorldDirection(lookDirection);
+      const l = Math.hypot(lookDirection.x, lookDirection.z) || 1;
+      lookX = lookDirection.x / l;
+      lookZ = lookDirection.z / l;
+      halfWidth = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
+    }
+    /** Whether a square is in the view, `margin` radians wider on each side. */
+    const inView = (sq, margin) => {
+      if (sq.distance < KEEP_ROUND_METERS) return true;
+      const ax = sq.x - eye.x;
+      const az = sq.z - eye.z;
+      const d = Math.hypot(ax, az);
+      const across = Math.asin(Math.min(1, (CHUNK_METERS * 0.75) / d));
+      const angle = Math.acos(Math.max(-1, Math.min(1, (ax * lookX + az * lookZ) / d)));
+      return angle - across <= halfWidth + margin;
+    };
     for (const sq of squares) {
       // How far the eye is from the square's nearest side.
       const dx = Math.max(0, Math.abs(eye.x - sq.x) - CHUNK_METERS / 2);
       const dz = Math.max(0, Math.abs(eye.z - sq.z) - CHUNK_METERS / 2);
       sq.distance = Math.hypot(dx, dz);
-      if (sq.parts && sq.distance > reach + CHUNK_METERS) { dropSquare(sq); changed = true; }
+      const seen = sq.distance <= reach && inView(sq, 0.05);
+      if (seen !== sq.seen) { sq.seen = seen; changed = true; }
+      sq.soon = sq.distance <= reach && inView(sq, MAKE_MARGIN);
+      if (sq.soon) sq.lastSoon = now;
+      // Out of sight a moment (or out of reach): let go.
+      if (sq.parts && (sq.distance > reach + CHUNK_METERS / 2 || now - (sq.lastSoon ?? 0) > LET_GO_MS)) {
+        dropSquare(sq);
+        changed = true;
+      }
     }
     // Squares behind thick forest (looking at their nearest corner or side) are not seen: not made, not drawn.
     // Worked out again when the eye has moved some meters.
@@ -1166,11 +1201,18 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
         if (was !== sq.behind) changed = true;
       }
     }
-    const wanted = squares.filter((sq) => !sq.parts && sq.distance <= reach && !sq.behind)
-      .sort((p, r) => p.distance - r.distance);
-    for (const sq of first ? wanted : wanted.slice(0, SQUARES_A_FRAME)) { makeSquare(sq); changed = true; }
-    if (!changed && lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
+    // Those in sight first, then those just beside the view (for a turn), each nearest first.
+    const wanted = squares.filter((sq) => !sq.parts && sq.soon && !sq.behind)
+      .sort((p, r) => (p.seen === r.seen ? p.distance - r.distance : p.seen ? -1 : 1));
+    for (const sq of wanted) {
+      if (!first && performance.now() - now > MAKE_MS_A_FRAME) break;
+      makeSquare(sq);
+      changed = true;
+    }
+    const turned = lastLook && lookX * lastLook.x + lookZ * lastLook.z < Math.cos(0.03);
+    if (!changed && !turned && lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
     lastEye = { x: eye.x, z: eye.z };
+    lastLook = { x: lookX, z: lookZ };
     const order = squares.filter((sq) => sq.parts).sort((p, r) => p.distance - r.distance);
     let used = 0;
     let hidden = 0;
@@ -1178,7 +1220,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     const show = (mesh, on) => { if (mesh) mesh.visible = on; };
     for (const sq of order) {
       for (const c of sq.parts) {
-        if (sq.distance > reach || sq.behind) { show(c.near, false); show(c.far, false); continue; }
+        if (sq.distance > reach || sq.behind || !sq.seen) { show(c.near, false); show(c.far, false); continue; }
         if (c.small) {
           const on = sq.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
           show(c.near, on);
@@ -1200,7 +1242,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       }
     }
     const behind = squares.filter((sq) => sq.behind).length;
-    Object.assign(stats, { triangles: used, full, hidden, squares: order.length, behind });
+    Object.assign(stats, { triangles: used, full, hidden, squares: order.length, behind, made: order.length });
     return stats;
   };
   return group;
@@ -1220,8 +1262,14 @@ const HIDDEN_DEPTH = 3.5;
 /** … where the line of sight (to its trees this high, m) goes below the treetops (this high, m) on the way. */
 const SEEN_AT_METERS = 6;
 const TREETOP_METERS = 12;
-/** Squares of forest made a frame while skiing (they take a few milliseconds each). */
-const SQUARES_A_FRAME = 2;
+/** Squares of forest are made while skiing for at most this many milliseconds a frame. */
+const MAKE_MS_A_FRAME = 5;
+/** A square is made when it comes within this much (radians) beside the view, so it is there as one turns … */
+const MAKE_MARGIN = 0.45;
+/** … and let go when it has been further out of sight than that for this long (ms). */
+const LET_GO_MS = 1500;
+/** The squares this near (m, to their nearest side) are always kept: one is in them or right by them. */
+const KEEP_ROUND_METERS = 25;
 /** Trees nearer than this (m, to their chunk's side) are drawn in full, further off simpler. */
 const FULL_TREES_METERS = 40;
 /** Young trees, stumps and tufts are drawn only this near (m). */
