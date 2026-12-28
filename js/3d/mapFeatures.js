@@ -216,8 +216,35 @@ export function readBlackPrint(rgba, width, height, metersPerPixel) {
     if (!changed) break;
   }
 
-  const { roads, powerLines } = straightLines(black, building, width, height, metersPerPixel);
+  const { roads, powerLines: lines } = straightLines(black, building, width, height, metersPerPixel);
+  // Not through a built-up area (the olive green of settlements, with its rows of houses).
+  const powerLines = lines.filter((line) => settledShare(rgba, width, height, line) < 0.2);
   return { buildings, roads, powerLines, building, road };
+}
+
+/** The olive green of a built-up area (settlement) on the map. */
+function isSettlement(r, g, b) {
+  return r > 120 && r < 210 && g > 120 && g < 210 && b < 110 && Math.abs(r - g) < 40;
+}
+
+/** The share of a line's way that goes through a built-up area. */
+function settledShare(rgba, width, height, line) {
+  const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+  let hits = 0;
+  let count = 0;
+  for (let t = 0; t <= length; t += 2) {
+    let settled = false;
+    for (const s of [-4, -2, 2, 4]) {
+      const ix = Math.round(line.x1 + (line.x2 - line.x1) * t / length - (line.y2 - line.y1) / length * s);
+      const iy = Math.round(line.y1 + (line.y2 - line.y1) * t / length + (line.x2 - line.x1) / length * s);
+      if (ix < 0 || iy < 0 || ix >= width || iy >= height) continue;
+      const k = (iy * width + ix) * 4;
+      if (isSettlement(rgba[k], rgba[k + 1], rgba[k + 2])) settled = true;
+    }
+    count++;
+    if (settled) hits++;
+  }
+  return count ? hits / count : 0;
 }
 
 /** The rectangle round a piece of pixels, turned along its longest way. */
@@ -263,6 +290,8 @@ function straightLines(black, building, width, height, m) {
   for (let i = 0; i < black.length; i++) if (black[i] && !building[i]) points.push(i);
   const roads = [];
   const powerLines = [];
+  // Thin long lines that are neither: three or more side by side are a power line's wires (see wireBundles).
+  const thin = [];
   if (points.length === 0) return { roads, powerLines };
   const angles = 180;
   const diag = Math.ceil(Math.hypot(width, height));
@@ -362,14 +391,161 @@ function straightLines(black, building, width, height, m) {
       }
       const line = { x1: ox + dx * t0, y1: oy + dy * t0, x2: ox + dx * t1, y2: oy + dy * t1 };
       const pylons = evenTicks(ticks, m);
-      if (pylons) {
+      // A thick line with ticks is a railway, not a power line (its line is thin).
+      if (pylons && thick * m < RAILWAY_METERS) {
         powerLines.push({ ...line, pylons: pylons.map((t) => (t - t0) / (t1 - t0)) });
       } else if (thick * m >= ROAD_METERS && broad < samples * 0.3) {
         roads.push({ ...line, half: thick / 2 + 0.5 });
+      } else if (thick <= 3.5) {
+        thin.push({ ...line, angle: a, rho, ticks: ticks.map((t) => ({ x: ox + dx * t, y: oy + dy * t })) });
       }
     }
   }
-  return { roads, powerLines };
+  powerLines.push(...wireBundles(thin, angles, m));
+  return { roads, powerLines: joinPieces(powerLines, m) };
+}
+
+/** A line with ticks this thick (m) or more is a railway. */
+const RAILWAY_METERS = 2.6;
+/** Pieces of a power line on the same straight way, with gaps up to this long (m) where a trail or road crosses it, are one. */
+const JOIN_GAP_METERS = 800;
+
+/** Power lines in pieces, on the same straight way (at most 3° and 8 m apart), joined into one. */
+function joinPieces(lines, m) {
+  const out = lines.map((l) => ({ ...l }));
+  let joined = true;
+  while (joined) {
+    joined = false;
+    for (let i = 0; i < out.length && !joined; i++) {
+      for (let j = i + 1; j < out.length && !joined; j++) {
+        const a = out[i];
+        const b = out[j];
+        const angle = (l) => Math.atan2(l.y2 - l.y1, l.x2 - l.x1);
+        let turn = Math.abs(angle(a) - angle(b)) % Math.PI;
+        turn = Math.min(turn, Math.PI - turn);
+        if (turn > 3 * Math.PI / 180) continue;
+        if (Math.abs(across(a, b)) * m > 8) continue;
+        const length = Math.hypot(a.x2 - a.x1, a.y2 - a.y1);
+        const ux = (a.x2 - a.x1) / length;
+        const uy = (a.y2 - a.y1) / length;
+        const at = (x, y) => (x - a.x1) * ux + (y - a.y1) * uy;
+        const bt = [at(b.x1, b.y1), at(b.x2, b.y2)].sort((p, q) => p - q);
+        const gap = Math.max(bt[0] - length, -bt[1], 0);
+        if (gap * m > JOIN_GAP_METERS) continue;
+        const lo = Math.min(0, bt[0]);
+        const hi = Math.max(length, bt[1]);
+        const x1 = a.x1 + ux * lo;
+        const y1 = a.y1 + uy * lo;
+        const x2 = a.x1 + ux * hi;
+        const y2 = a.y1 + uy * hi;
+        const span = hi - lo;
+        // The pylons of both, where they stand, and more in a long gap between them.
+        const spots = [...a.pylons.map((t) => t * length), ...b.pylons.map((t) => bt[0] + t * (bt[1] - bt[0]))]
+          .map((t) => t - lo).sort((p, q) => p - q);
+        const filled = [];
+        for (const t of spots) {
+          const last = filled[filled.length - 1];
+          if (last !== undefined && t - last < 10 / m) continue;
+          if (last !== undefined && (t - last) * m > 1.6 * PYLON_EVERY_METERS) {
+            const n = Math.round((t - last) * m / PYLON_EVERY_METERS);
+            for (let k = 1; k < n; k++) filled.push(last + (t - last) * k / n);
+          }
+          filled.push(t);
+        }
+        out[i] = { x1, y1, x2, y2, pylons: filled.map((t) => t / span) };
+        out.splice(j, 1);
+        joined = true;
+      }
+    }
+  }
+  return out;
+}
+
+/** Wires of a power line drawn one by one: at least this many thin lines side by side … */
+const WIRES_AT_LEAST = 3;
+/** … all within this far (m) of each other, across. */
+const WIRES_SPREAD_METERS = 16;
+/** Where the map shows no pylons on such a line, they stand this far apart (m). */
+const PYLON_EVERY_METERS = 50;
+
+/**
+ * Power lines drawn as several thin black lines side by side (one for each wire, often on a yellow cleared
+ * strip, the pylons little ticks across them): lines at the same angle, near each other, along the same stretch.
+ * Each becomes one power line along their middle. North lines and fences stand alone, so are left out.
+ */
+function wireBundles(thin, angles, m) {
+  const out = [];
+  const taken = new Set();
+  for (let i = 0; i < thin.length; i++) {
+    if (taken.has(i)) continue;
+    const bundle = [i];
+    for (let j = i + 1; j < thin.length; j++) {
+      if (taken.has(j)) continue;
+      const da = Math.min(Math.abs(thin[i].angle - thin[j].angle), angles - Math.abs(thin[i].angle - thin[j].angle));
+      if (da > 3) continue;
+      if (bundle.some((k) => Math.abs(across(thin[k], thin[j])) * m <= WIRES_SPREAD_METERS && overlap(thin[k], thin[j]) > 0)) {
+        bundle.push(j);
+      }
+    }
+    if (bundle.length < WIRES_AT_LEAST) continue;
+    bundle.forEach((k) => taken.add(k));
+    // Along the first line's way, from where the bundle starts to where it ends, in its middle.
+    const base = thin[i];
+    const ux = base.x2 - base.x1;
+    const uy = base.y2 - base.y1;
+    const length = Math.hypot(ux, uy);
+    const dx = ux / length;
+    const dy = uy / length;
+    let lo = Infinity;
+    let hi = -Infinity;
+    let side = 0;
+    for (const k of bundle) {
+      for (const p of [[thin[k].x1, thin[k].y1], [thin[k].x2, thin[k].y2]]) {
+        const t = (p[0] - base.x1) * dx + (p[1] - base.y1) * dy;
+        lo = Math.min(lo, t);
+        hi = Math.max(hi, t);
+      }
+      side += across(base, thin[k]);
+    }
+    side /= bundle.length;
+    const nx = -dy;
+    const ny = dx;
+    const line = { x1: base.x1 + dx * lo + nx * side, y1: base.y1 + dy * lo + ny * side,
+      x2: base.x1 + dx * hi + nx * side, y2: base.y1 + dy * hi + ny * side };
+    const span = hi - lo;
+    // The pylons: the ticks across the wires if they are at even spacing, else every PYLON_EVERY_METERS.
+    const ticks = bundle.flatMap((k) => thin[k].ticks.map((p) => (p.x - base.x1) * dx + (p.y - base.y1) * dy - lo));
+    ticks.sort((a, b) => a - b);
+    const merged = [];
+    for (const t of ticks) if (!merged.length || t - merged[merged.length - 1] > 3) merged.push(t);
+    let pylons = evenTicks(merged, m);
+    if (!pylons) {
+      const count = Math.max(1, Math.round(span * m / PYLON_EVERY_METERS));
+      pylons = Array.from({ length: count + 1 }, (_, k) => (k / count) * span);
+    }
+    out.push({ ...line, pylons: pylons.map((t) => Math.max(0, Math.min(1, t / span))) });
+  }
+  return out;
+}
+
+/** How far (pixels) line b's middle is to the side of line a. */
+function across(a, b) {
+  const ux = a.x2 - a.x1;
+  const uy = a.y2 - a.y1;
+  const length = Math.hypot(ux, uy);
+  const mx = (b.x1 + b.x2) / 2;
+  const my = (b.y1 + b.y2) / 2;
+  return ((mx - a.x1) * -uy + (my - a.y1) * ux) / length;
+}
+
+/** How long (pixels) lines a and b go along the same stretch. */
+function overlap(a, b) {
+  const ux = a.x2 - a.x1;
+  const uy = a.y2 - a.y1;
+  const length = Math.hypot(ux, uy);
+  const t1 = ((b.x1 - a.x1) * ux + (b.y1 - a.y1) * uy) / length;
+  const t2 = ((b.x2 - a.x1) * ux + (b.y2 - a.y1) * uy) / length;
+  return Math.min(length, Math.max(t1, t2)) - Math.max(0, Math.min(t1, t2));
 }
 
 /** The ticks, if they are a power line's: at least three, most of them at about the same spacing. */
