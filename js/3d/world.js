@@ -6,7 +6,7 @@ import * as THREE from '../vendor/three.min.js';
 import { ATLAS, TREE_DETAIL_METERS, treeAtlas, linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, roundedBox, madeMaterials } from './look.js';
 import { isWater } from '../water.js';
 import { TrailType } from '../course.js';
-import { isBlack, readBlackPrint } from './mapFeatures.js';
+import { isBlack, readBlackPrint, findBridges } from './mapFeatures.js';
 
 /** The heights are shown this many times as steep as they are, so a slope of 8 % looks like one. */
 const VERTICAL = 1.7;
@@ -122,6 +122,10 @@ export function buildWorld(course, profile) {
   // Deep snow off the trails: the ground raised by the snow on it, in drifts (fractal noise); the trails are
   // the snow packed down, in a shallow trough.
   deepSnow(heights, course, ground, lakes, trails.kinds, m, width, height);
+  // Bridges (the map's brackets where trails cross): the trail under goes down in a cutting, the one on top
+  // stays at the ground's height (atTop), over a bridge.
+  const bridges = findBridges(rgba, width, height, m, course.graph, print.building);
+  const atTop = digUnderBridges(heights, bridges, course, trails.kinds, m);
   const heightAt = (x, y) => heights.at(x, y);
   // The heights for the shaders (the shadows lie on the snow): one value at each corner of the ground's grid.
   const heightMap = new THREE.DataTexture(heights.grid, heights.columns, heights.rows, THREE.RedFormat, THREE.FloatType);
@@ -142,7 +146,10 @@ export function buildWorld(course, profile) {
   group.add(chunked(groundMesh, keep));
 
   group.add(chunkedAll(groomedAreas(course, heightAt, m, width, height, keep), keep));
-  group.add(chunkedAll(trailMeshes(course, heightAt, m, keep, trails.kinds), keep));
+  const onTop = new Set(bridges.flatMap((b) => b.over));
+  group.add(chunkedAll(trailMeshes(course, (number) => (onTop.has(number) ? atTop : heightAt), m, keep, trails.kinds), keep));
+  group.add(bridgeModels(bridges, course, trails.kinds, heightAt, atTop, m, keep));
+  group.add(chunkedAll(fenceModels(print.fences, heightAt, m, keep), keep));
   const trees = forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trails.kinds, ground3d);
   group.add(trees);
   group.add(chunkedAll(houses(print.buildings, heightAt, m, width, keep), keep));
@@ -160,6 +167,10 @@ export function buildWorld(course, profile) {
     ground3d,
     /** The ground under a place on the map, as the trails are drawn (a TrailType, see trailsOf). */
     trailUnder: trails.under,
+    /** The skier's ground: on a bridge or under it, by the way the skier came to it (see skierGround). */
+    skierGround: skierGround(bridges, heightAt, atTop, m),
+    /** What was read off the map (for tests): the bridges and fences. */
+    found: { bridges, fences: print.fences },
     dispose() { for (const d of disposables) d.dispose(); },
   };
 }
@@ -866,7 +877,7 @@ const SCOOTER_SECTION = [
 ];
 
 /** The trails: along the trail network's edges, wide or narrow as the map has them, each with its cross-section. */
-function trailMeshes(course, heightAt, m, keep, kinds) {
+function trailMeshes(course, heightFor, m, keep, kinds) {
   const part = () => ({ positions: [], uvs: [], shades: [], index: [] });
   const parts = { wide: part(), narrow: part(), scooter: part() };
   course.graph.edges.forEach((edge, number) => {
@@ -875,6 +886,7 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
     const wide = kind === 'wide';
     const scooter = kind === 'scooter';
     const out = parts[kind];
+    const heightAt = heightFor(number);
     const section = wide ? WIDE_SECTION : scooter ? SCOOTER_SECTION : NARROW_SECTION;
     // The smoothed line, each point with its distance along the trail.
     const pts = smoothLine(edge.points).map((p, k) => ({ x: p.x, y: p.y, along: edge.distances[k] * m }));
@@ -1290,59 +1302,125 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       const small = key === 'tuft' || key === 'stump';
       const name = key.startsWith('young-') ? key.slice(6) : key;
       const base = name.split('~')[0];
-      const shape = shapes[name];
-      const near = new THREE.InstancedMesh(shape, small ? material : treeMaterial, trees.length);
-      // Trees before the ground: the snow's costlier shading is then skipped behind them.
-      if (!small) near.renderOrder = -1;
+      // Where each stands: its matrix (16 numbers), and where it is (x, z) to find those near the eye.
+      const matrices = new Float32Array(trees.length * 16);
+      const spots = new Float32Array(trees.length * 2);
       trees.forEach(([x, y, z, size, turn], k) => {
         q.setFromAxisAngle(up, turn);
-        const flat = key === 'tuft' || key === 'stump' ? 1 : 0.9;
+        const flat = small ? 1 : 0.9;
         matrix.compose(place.set(x, y, z), q, scale.set(size * flat, size, size * flat));
-        near.setMatrixAt(k, matrix);
+        matrix.toArray(matrices, k * 16);
+        spots[k * 2] = x;
+        spots[k * 2 + 1] = z;
       });
-      near.computeBoundingSphere();
-      near.visible = false;
-      group.add(near);
-      let far = null;
-      let farBeyond = null;
-      if (!small) {
-        // The same places as the full trees (one list of where they stand for both).
-        far = new THREE.InstancedMesh(simple[base], farMaterial, trees.length);
-        far.renderOrder = -1;
-        far.instanceMatrix = near.instanceMatrix;
-        far.boundingSphere = near.boundingSphere;
-        far.visible = false;
-        group.add(far);
-        // The same again for a near square: only its trees beyond the full ones.
-        farBeyond = new THREE.InstancedMesh(simple[base], farBeyondMaterial, trees.length);
-        farBeyond.renderOrder = -1;
-        farBeyond.instanceMatrix = near.instanceMatrix;
-        farBeyond.boundingSphere = near.boundingSphere;
-        farBeyond.visible = false;
-        group.add(farBeyond);
+      // The stumps and tufts of the square, drawn only near by (SMALL_THINGS_METERS).
+      if (small) {
+        const near = new THREE.InstancedMesh(shapes[name], material, trees.length);
+        near.instanceMatrix.array.set(matrices);
+        near.computeBoundingSphere();
+        near.visible = false;
+        group.add(near);
+        square.parts.push({ near, small, nearTriangles: trianglesOf(near) });
+        continue;
       }
-      // Shadows of the grown trees (young trees and small things cast none worth drawing).
-      let shadow = null;
-      if (!small && !key.startsWith('young-')) {
-        shadow = new THREE.InstancedMesh(shadowGeometry, shadowMaterials[base] ?? shadowMaterials.spruce, trees.length);
-        shadow.instanceMatrix = near.instanceMatrix;
-        shadow.frustumCulled = false;
-        shadow.visible = false;
-        shadow.renderOrder = 1;
-        group.add(shadow);
-      }
-      square.parts.push({ near, far, farBeyond, shadow, small, nearTriangles: trianglesOf(near), farTriangles: trianglesOf(far) });
+      // The trees, simple: all of them for a square further off, only those beyond the full ones for a near
+      // square (the full ones near the eye are drawn by `close`, see below).
+      const far = new THREE.InstancedMesh(simple[base], farMaterial, trees.length);
+      far.instanceMatrix.array.set(matrices);
+      far.computeBoundingSphere();
+      far.renderOrder = -1;
+      far.visible = false;
+      group.add(far);
+      const farBeyond = new THREE.InstancedMesh(simple[base], farBeyondMaterial, trees.length);
+      farBeyond.instanceMatrix = far.instanceMatrix;
+      farBeyond.boundingSphere = far.boundingSphere;
+      farBeyond.renderOrder = -1;
+      farBeyond.visible = false;
+      group.add(farBeyond);
+      square.parts.push({ far, farBeyond, small, farTriangles: trianglesOf(far), name, base,
+        young: key.startsWith('young-'), matrices, spots });
     }
   };
   const dropSquare = (square) => {
     for (const part of square.parts) {
-      group.remove(part.near);
-      part.near.dispose();
-      if (part.far) group.remove(part.far);
-      if (part.farBeyond) group.remove(part.farBeyond);
-      if (part.shadow) { group.remove(part.shadow); part.shadow.dispose(); }
+      if (part.near) { group.remove(part.near); part.near.dispose(); }
+      if (part.far) { group.remove(part.far); group.remove(part.farBeyond); part.far.dispose(); }
     }
     square.parts = null;
+    closeDirty = true;
+  };
+
+  /**
+   * The trees near the eye in full (cards with branches, within TREE_DETAIL_METERS), and the grown trees'
+   * shadows (within CLOSE_SHADOW_METERS): one instanced mesh for each shape, filled with only those trees, from
+   * the squares made, again whenever the eye has moved CLOSE_REFILL_METERS. So the full trees (some 80
+   * triangles each) and the shadows are drawn only where they are seen, not for every tree of a square.
+   */
+  const close = new Map();
+  const closeMesh = (key, geometry, mat, count, shadowOf) => {
+    let mesh = close.get(key);
+    if (!mesh || mesh.instanceMatrix.count < count) {
+      if (mesh) { group.remove(mesh); mesh.dispose(); }
+      mesh = new THREE.InstancedMesh(geometry, mat, Math.max(64, Math.ceil(count * 1.5)));
+      mesh.frustumCulled = false;
+      mesh.renderOrder = shadowOf ? 1 : -1;
+      close.set(key, mesh);
+      group.add(mesh);
+    }
+    return mesh;
+  };
+  let closeAt = null;
+  let closeDirty = true;
+  let closeTriangles = 0;
+  const fillClose = (eye, on) => {
+    const treeReach = TREE_DETAIL_METERS + CLOSE_REFILL_METERS + 2;
+    const shadowReach = CLOSE_SHADOW_METERS + CLOSE_REFILL_METERS + 2;
+    const counts = new Map();
+    const picked = [];
+    for (const sq of squares) {
+      if (!sq.parts || sq.distance > shadowReach) continue;
+      for (const part of sq.parts) {
+        if (part.small) continue;
+        const { spots } = part;
+        const n = spots.length / 2;
+        const treeKey = part.name;
+        const shadowKey = part.young ? null : `shadow-${part.base}`;
+        for (let k = 0; k < n; k++) {
+          const d = Math.hypot(spots[k * 2] - eye.x, spots[k * 2 + 1] - eye.z);
+          if (d < treeReach) { picked.push(treeKey, part.matrices, k); counts.set(treeKey, (counts.get(treeKey) ?? 0) + 1); }
+          if (shadowKey && d < shadowReach) { picked.push(shadowKey, part.matrices, k); counts.set(shadowKey, (counts.get(shadowKey) ?? 0) + 1); }
+        }
+      }
+    }
+    const filled = new Map();
+    for (const [key, count] of counts) {
+      const shadow = key.startsWith('shadow-');
+      const base = shadow ? key.slice(7) : null;
+      closeMesh(key, shadow ? shadowGeometry : shapes[key], shadow ? (shadowMaterials[base] ?? shadowMaterials.spruce)
+        : treeMaterial, count, shadow);
+      filled.set(key, 0);
+    }
+    for (let i = 0; i < picked.length; i += 3) {
+      const key = picked[i];
+      const mesh = close.get(key);
+      const at = filled.get(key);
+      mesh.instanceMatrix.array.set(picked[i + 1].subarray(picked[i + 2] * 16, picked[i + 2] * 16 + 16), at * 16);
+      filled.set(key, at + 1);
+    }
+    closeTriangles = 0;
+    for (const [key, mesh] of close) {
+      const count = filled.get(key) ?? 0;
+      mesh.count = count;
+      mesh.visible = on && count > 0;
+      if (count) {
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0, count * 16);
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+      if (!key.startsWith('shadow-')) closeTriangles += count * mesh.geometry.attributes.position.count / 3;
+    }
+    closeAt = { x: eye.x, z: eye.z };
+    closeDirty = false;
   };
 
   // The squares of the map; each is made only when the eye comes within sight of it, and let go far behind.
@@ -1416,11 +1494,11 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     const near = squares.filter((sq) => sq.parts && sq.seen && sq.distance < 60);
     if (!near.length) return null;
     const sq = near[Math.floor(Math.random() * near.length)];
-    const parts = sq.parts.filter((c) => c.shadow && c.near.count);
+    const parts = sq.parts.filter((c) => !c.small && !c.young && c.far.count);
     if (!parts.length) return null;
     const part = parts[Math.floor(Math.random() * parts.length)];
     for (let tries = 0; tries < 6; tries++) {
-      part.near.getMatrixAt(Math.floor(Math.random() * part.near.count), matrix);
+      part.far.getMatrixAt(Math.floor(Math.random() * part.far.count), matrix);
       matrix.decompose(place, q, scale);
       const d = Math.hypot(place.x - eye.x, place.z - eye.z);
       if (d > 12 && d < 60) return { x: place.x, y: place.y, z: place.z, size: scale.y };
@@ -1487,41 +1565,37 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       if (!first && performance.now() - now > MAKE_MS_A_FRAME) break;
       makeSquare(sq);
       changed = true;
+      if (sq.distance < CLOSE_SHADOW_METERS + CLOSE_REFILL_METERS + 2) closeDirty = true;
+    }
+    if (closeDirty || !closeAt || Math.hypot(eye.x - closeAt.x, eye.z - closeAt.z) > CLOSE_REFILL_METERS) {
+      fillClose(eye, true);
     }
     const turned = lastLook && lookX * lastLook.x + lookZ * lastLook.z < Math.cos(0.03);
     if (!changed && !turned && lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
     lastEye = { x: eye.x, z: eye.z };
     lastLook = { x: lookX, z: lookZ };
     const order = squares.filter((sq) => sq.parts).sort((p, r) => p.distance - r.distance);
-    let used = 0;
+    // The full trees near the eye first; then the squares, nearest first, while the budget lasts: when it is
+    // reached, the squares from there out are left out (the furthest go, never a near one before a far one).
+    let used = closeTriangles;
     let hidden = 0;
     let full = false;
     const show = (mesh, on) => { if (mesh) mesh.visible = on; };
     for (const sq of order) {
+      const out = sq.distance > reach || sq.behind || !sq.seen;
+      if (!out && !full) {
+        let cost = 0;
+        for (const c of sq.parts) cost += c.small ? (sq.distance < SMALL_THINGS_METERS ? c.nearTriangles : 0) : c.farTriangles;
+        if (used + cost > TREE_TRIANGLE_BUDGET) full = true;
+        else used += cost;
+      }
+      if (!out && full) hidden++;
+      const on = !out && !full;
+      const near = sq.distance < TREE_DETAIL_METERS;
       for (const c of sq.parts) {
-        show(c.shadow, sq.seen && !sq.behind && sq.distance < SHADOW_METERS);
-        if (sq.distance > reach || sq.behind || !sq.seen) { show(c.near, false); show(c.far, false); show(c.farBeyond, false); continue; }
-        if (c.small) {
-          const on = sq.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
-          show(c.near, on);
-          if (on) used += c.nearTriangles;
-          continue;
-        }
-        // A square with some of it within TREE_DETAIL_METERS: its trees there in full, the rest simple.
-        const near = sq.distance < TREE_DETAIL_METERS;
-        const cost = near ? c.nearTriangles + c.farTriangles : c.farTriangles;
-        if (used + cost > TREE_TRIANGLE_BUDGET) {
-          full = true;
-          hidden++;
-          show(c.near, false);
-          show(c.far, false);
-          show(c.farBeyond, false);
-          continue;
-        }
-        used += cost;
-        show(c.near, near);
-        show(c.farBeyond, near);
-        show(c.far, !near);
+        if (c.small) { show(c.near, on && sq.distance < SMALL_THINGS_METERS); continue; }
+        show(c.farBeyond, on && near);
+        show(c.far, on && !near);
       }
     }
     const behind = squares.filter((sq) => sq.behind).length;
@@ -1547,8 +1621,10 @@ const SEEN_AT_METERS = 6;
 const TREETOP_METERS = 12;
 /** Each kind of tree comes in this many shapes (treeGeometry's variants). */
 const TREE_VARIANTS = 3;
-/** Trees' shadows are drawn this near (m, to their square's side). */
-const SHADOW_METERS = 110;
+/** Trees' shadows are drawn this near (m; they fade out before it, see treeShadowMaterial in look.js) … */
+const CLOSE_SHADOW_METERS = 85;
+/** … and the full trees and shadows near the eye are chosen again when it has moved this far (m). */
+const CLOSE_REFILL_METERS = 6;
 /** Squares of forest are made while skiing for at most this many milliseconds a frame. */
 const MAKE_MS_A_FRAME = 5;
 /** A square is made when it comes within this much (radians) beside the view, so it is there as one turns … */
@@ -1563,13 +1639,13 @@ const FULL_TREES_METERS = 40;
 const SMALL_THINGS_METERS = 30;
 
 /**
- * A tree far off: solid (no cut-out picture: far trees are many, and cut-outs cost on every one), a spruce two
- * tiers of hanging branches, a pine a crown up high on a trunk, dark green with snow on top, as high and wide as
- * the full one.
+ * A tree far off: solid (no cut-out picture: far trees are many, and cut-outs cost on every one), a spruce a
+ * cone with its rim hanging at every other corner (5 triangles), a pine a crown up high on a trunk, dark green
+ * with snow on top, as high and wide as the full one.
  */
 function farTreeGeometry(kind, keep) {
   const pine = kind === 'pine';
-  const tiers = pine ? [[0.56, 0.11, 0.44]] : [[0.08, 0.25, 0.55], [0.45, 0.17, 0.57]];
+  const tiers = pine ? [[0.56, 0.11, 0.44]] : [[0.08, 0.25, 0.94]];
   const parts = [];
   tiers.forEach(([y, r, h], tier) => {
     const cone = new THREE.ConeGeometry(r, h, 5, 1, true);
@@ -1968,5 +2044,256 @@ function courseMarks(course, heightAt, m, keep) {
   };
   arch(start, controls[0] ?? finish, 'START');
   arch(finish, controls[controls.length - 1] ?? start, 'MÅL');
+  return group;
+}
+
+/** Under a bridge the trail goes down this far (m) … */
+const BRIDGE_DEPTH = 3.3;
+/** … all the way down this far (m) along it from the crossing, then up to the ground over this (m). */
+const BRIDGE_FLAT_METERS = 7;
+const BRIDGE_RAMP_METERS = 26;
+/** The cutting's floor is this much (m) wider than the trail each side, its sides going up over this (m). */
+const CUTTING_FLOOR_METERS = 1.6;
+const CUTTING_SIDE_METERS = 4.5;
+/** The half widths (m) of the trails, as drawn. */
+const TRAIL_HALF = { wide: WIDE_METERS / 2, scooter: SCOOTER_METERS / 2, narrow: NARROW_METERS / 2 };
+
+const smooth01 = (f) => {
+  const t = Math.min(1, Math.max(0, f));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Digs the cuttings under the bridges into the ground's heights: down along the trails under each bridge, and
+ * up again to the ground some 30 m off. Returns the heights as they were (bilinear, (x, y) in map pixels), for
+ * the trail on top: it goes over at the ground's height.
+ */
+function digUnderBridges(heights, bridges, course, kinds, m) {
+  const { columns, rows, step, grid } = heights;
+  const before = Float32Array.from(grid);
+  const atTop = (x, y) => {
+    const gx = Math.min(Math.max(x / step, 0), columns - 1.001);
+    const gy = Math.min(Math.max(y / step, 0), rows - 1.001);
+    const c = Math.floor(gx);
+    const r = Math.floor(gy);
+    const tx = gx - c;
+    const ty = gy - r;
+    const h = (cc, rr) => before[rr * columns + cc];
+    return (h(c, r) * (1 - tx) + h(c + 1, r) * tx) * (1 - ty) + (h(c, r + 1) * (1 - tx) + h(c + 1, r + 1) * tx) * ty;
+  };
+  if (bridges.length === 0) return atTop;
+  const dig = new Float32Array(grid.length);
+  for (const bridge of bridges) {
+    for (const number of bridge.under) {
+      const edge = course.graph.edge(number);
+      const from = edge.from === bridge.node;
+      const half = (TRAIL_HALF[kinds[number]] ?? NARROW_METERS / 2) + CUTTING_FLOOR_METERS;
+      const reach = (half + CUTTING_SIDE_METERS) / m;
+      const most = Math.min(edge.length, (BRIDGE_FLAT_METERS + BRIDGE_RAMP_METERS) / m);
+      for (let d = 0; d <= most; d += 1 / m) {
+        const p = edge.pointAt(from ? d : edge.length - d);
+        const depth = BRIDGE_DEPTH * (1 - smooth01((d * m - BRIDGE_FLAT_METERS) / BRIDGE_RAMP_METERS));
+        const c0 = Math.floor((p.x - reach) / step);
+        const c1 = Math.ceil((p.x + reach) / step);
+        const r0 = Math.floor((p.y - reach) / step);
+        const r1 = Math.ceil((p.y + reach) / step);
+        for (let r = Math.max(0, r0); r <= Math.min(rows - 1, r1); r++) {
+          for (let c = Math.max(0, c0); c <= Math.min(columns - 1, c1); c++) {
+            const off = Math.hypot(c * step - p.x, r * step - p.y) * m;
+            const v = depth * (1 - smooth01((off - half) / CUTTING_SIDE_METERS));
+            if (v > dig[r * columns + c]) dig[r * columns + c] = v;
+          }
+        }
+      }
+    }
+  }
+  for (let i = 0; i < grid.length; i++) grid[i] -= dig[i];
+  return atTop;
+}
+
+/**
+ * The skier's ground (heightAt, (x, y) in map pixels), near a bridge on it or under it: chosen as the skier
+ * comes near, by the way they are going (along the trail on top, or across it), and kept till they are past.
+ * heading as the 3D view's (0 north, the map's y down).
+ */
+function skierGround(bridges, heightAt, atTop, m) {
+  const reach = 12 / m;
+  let at = null;
+  let over = false;
+  return (x, y, heading) => {
+    let near = null;
+    for (const b of bridges) if (Math.abs(b.x - x) < reach && Math.abs(b.y - y) < reach) { near = b; break; }
+    if (!near) {
+      // (A look ahead, without a heading, leaves the choice as it is.)
+      if (heading != null) at = null;
+      return heightAt(x, y);
+    }
+    if (at !== near && heading != null) {
+      at = near;
+      const way = Math.atan2(-Math.cos(heading), Math.sin(heading));
+      let turn = Math.abs(way - near.angle) % Math.PI;
+      turn = Math.min(turn, Math.PI - turn);
+      over = turn < Math.PI / 4;
+    }
+    return at === near && over ? atTop(x, y) : heightAt(x, y);
+  };
+}
+
+/**
+ * The bridges: a deck over the cutting, with low concrete walls along its sides, their ends turned out (as the
+ * map's brackets), and the abutments under its ends. One mesh for all, cut in squares.
+ */
+function bridgeModels(bridges, course, kinds, heightAt, atTop, m, keep) {
+  const group = new THREE.Group();
+  if (bridges.length === 0) return group;
+  const parts = [];
+  const CONCRETE = [0.5, 0.5, 0.49];
+  const DARK = [0.34, 0.34, 0.34];
+  const SNOW = [0.9, 0.93, 0.97];
+  const basis = new THREE.Matrix4();
+  const U = new THREE.Vector3();
+  const V = new THREE.Vector3();
+  const Y = new THREE.Vector3();
+  // A box: its middle (meters), its long way (ux, uz) rising by rise over its length, its sizes.
+  const box = (cx, cy, cz, ux, uz, rise, length, width, thick, color) => {
+    const g = new THREE.BoxGeometry(length, thick, width).toNonIndexed();
+    U.set(ux * length, rise, uz * length).normalize();
+    V.set(-uz, 0, ux);
+    Y.crossVectors(V, U);
+    basis.makeBasis(U, Y, V).setPosition(cx, cy, cz);
+    g.applyMatrix4(basis);
+    const n = g.attributes.position.count;
+    const c = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) c.set(color, i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+    parts.push(g);
+  };
+  for (const b of bridges) {
+    const ux = Math.cos(b.angle);
+    const uy = Math.sin(b.angle);
+    const vx = -uy;
+    const vy = ux;
+    const overHalf = Math.max(...b.over.map((e) => TRAIL_HALF[kinds[e]] ?? NARROW_METERS / 2));
+    const underHalf = Math.max(...b.under.map((e) => TRAIL_HALF[kinds[e]] ?? NARROW_METERS / 2)) + CUTTING_FLOOR_METERS;
+    const deckHalf = overHalf + 0.9;
+    const span = underHalf + 0.4;
+    const top = (s, t = 0) => atTop(b.x + (ux * s + vx * t) / m, b.y + (uy * s + vy * t) / m);
+    const place = (s, t) => [(b.x + (ux * s + vx * t) / m) * m, (b.y + (uy * s + vy * t) / m) * m];
+    // The deck: from one abutment to the other, just under the trail on it.
+    {
+      const [cx, cz] = place(0, 0);
+      const rise = top(span) - top(-span);
+      box(cx, top(0) - 0.27, cz, ux, uy, rise, span * 2 + 0.6, deckHalf * 2, 0.5, CONCRETE);
+    }
+    // The abutments: from the cutting's floor up to under the trail, at each end.
+    for (const end of [-1, 1]) {
+      const s = end * (span + CUTTING_SIDE_METERS / 2);
+      const [cx, cz] = place(s, 0);
+      const floor = heightAt(...[b.x + ux * end * span / m, b.y + uy * end * span / m]) - 0.4;
+      const roof = top(s) - 0.12;
+      box(cx, (floor + roof) / 2, cz, ux, uy, 0, CUTTING_SIDE_METERS + 0.2, deckHalf * 2 + 0.6, Math.max(0.3, roof - floor), DARK);
+    }
+    // The walls along the deck's sides, their ends turned out: the map's brackets.
+    const wallHalf = span + 2.2;
+    for (const side of [-1, 1]) {
+      const t = side * (deckHalf + 0.15);
+      const [cx, cz] = place(0, t);
+      const rise = top(wallHalf, t) - top(-wallHalf, t);
+      box(cx, top(0, t) + 0.42, cz, ux, uy, rise, wallHalf * 2, 0.3, 0.95, CONCRETE);
+      box(cx, top(0, t) + 0.93, cz, ux, uy, rise, wallHalf * 2 + 0.05, 0.38, 0.08, SNOW);
+      for (const end of [-1, 1]) {
+        // The turned-out end: 2 m out at 40 degrees.
+        const turn = 0.7;
+        const wx = ux * Math.cos(turn) * end + vx * Math.sin(turn) * side;
+        const wy = uy * Math.cos(turn) * end + vy * Math.sin(turn) * side;
+        const s = end * wallHalf + (wx * ux + wy * uy) * 0.9;
+        const tt = t + (wx * vx + wy * vy) * 0.9;
+        const [ex, ez] = place(s, tt);
+        box(ex, top(s, tt) + 0.42, ez, wx, wy, 0, 2, 0.3, 0.95, CONCRETE);
+        box(ex, top(s, tt) + 0.93, ez, wx, wy, 0, 2.05, 0.38, 0.08, SNOW);
+      }
+    }
+  }
+  const merged = keep(mergeGeometries(parts));
+  for (const p of parts) p.dispose();
+  group.add(new THREE.Mesh(merged, keep(new THREE.MeshLambertMaterial({ vertexColors: true }))));
+  return group;
+}
+
+/**
+ * The fences the map shows: a small one wooden posts some 1.2 m high with two rails, a high one (game fence)
+ * posts of 2.2 m with wire netting (lines) between them. One mesh and one set of lines for all, cut in squares.
+ */
+function fenceModels(fences, heightAt, m, keep) {
+  const group = new THREE.Group();
+  if (!fences || fences.length === 0) return group;
+  const parts = [];
+  const wires = [];
+  const WOOD = [0.36, 0.28, 0.21];
+  const GREY_WOOD = [0.47, 0.43, 0.38];
+  const color = (g, rgb) => {
+    const n = g.attributes.position.count;
+    const c = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) c.set(rgb, i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+    parts.push(g);
+  };
+  for (const f of fences) {
+    const dx = (f.x2 - f.x1) * m;
+    const dz = (f.y2 - f.y1) * m;
+    const length = Math.hypot(dx, dz);
+    if (length < 1) continue;
+    const ux = dx / length;
+    const uz = dz / length;
+    const high = !!f.high;
+    const gap = high ? 3 : 2.5;
+    const tall = high ? 2.2 : 1.2;
+    const n = Math.max(1, Math.round(length / gap));
+    const tops = [];
+    for (let k = 0; k <= n; k++) {
+      const x = f.x1 * m + dx * k / n;
+      const z = f.y1 * m + dz * k / n;
+      const g = heightAt(x / m, z / m);
+      const post = new THREE.BoxGeometry(0.11, tall + 0.4, 0.11).toNonIndexed();
+      post.rotateY(-Math.atan2(uz, ux) + (k % 2 ? 0.05 : -0.04));
+      post.translate(x, g + tall / 2 - 0.2, z);
+      color(post, WOOD);
+      tops.push([x, g, z]);
+    }
+    for (let k = 1; k < tops.length; k++) {
+      const a = tops[k - 1];
+      const b = tops[k];
+      const span = Math.hypot(b[0] - a[0], b[2] - a[2]);
+      if (!high) {
+        // Two rails, a little sloping, as an old wooden fence.
+        for (const h of [0.55, 1.0]) {
+          const rail = new THREE.BoxGeometry(span + 0.1, 0.08, 0.05).toNonIndexed();
+          rail.rotateZ(Math.atan2(b[1] - a[1], span));
+          rail.rotateY(-Math.atan2(uz, ux));
+          rail.translate((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + h, (a[2] + b[2]) / 2);
+          color(rail, GREY_WOOD);
+        }
+      } else {
+        // Wire netting: lines along, and some up and down.
+        for (const h of [0.25, 0.7, 1.15, 1.6, 2.05]) wires.push(a[0], a[1] + h, a[2], b[0], b[1] + h, b[2]);
+        for (let s = 1; s < 4; s++) {
+          const x = a[0] + (b[0] - a[0]) * s / 4;
+          const z = a[2] + (b[2] - a[2]) * s / 4;
+          const y = a[1] + (b[1] - a[1]) * s / 4;
+          wires.push(x, y + 0.25, z, x, y + 2.05, z);
+        }
+      }
+    }
+  }
+  if (parts.length) {
+    const merged = keep(mergeGeometries(parts));
+    for (const p of parts) p.dispose();
+    group.add(new THREE.Mesh(merged, keep(new THREE.MeshLambertMaterial({ vertexColors: true }))));
+  }
+  if (wires.length) {
+    const lines = keep(new THREE.BufferGeometry());
+    lines.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3));
+    group.add(new THREE.LineSegments(lines, keep(new THREE.LineBasicMaterial({ color: 0x4a4d52 }))));
+  }
   return group;
 }

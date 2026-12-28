@@ -167,7 +167,7 @@ export function treeShadowMaterial(kind, ground3d, sky) {
         }
         // Where it meets the snow, a little darker round its foot.
         float foot = 1.0 - smoothstep(0.0, 1.0, length(vec2(v * vSize * reach, c)) / (SHAPE == 2 ? 0.5 : 1.4));
-        float strength = mix(0.85, 1.0, foot) * (1.0 - smoothstep(70.0, 105.0, vFar));
+        float strength = mix(0.85, 1.0, foot) * (1.0 - smoothstep(60.0, 85.0, vFar));
         a = max(a * 0.85, foot * 0.9) * strength;
         if (a < 0.01) discard;
         gl_FragColor = vec4(mix(vec3(1.0), shade, a), 1.0);

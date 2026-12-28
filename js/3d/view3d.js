@@ -214,6 +214,9 @@ export class FirstPersonView {
     const trees = this.world.group.children.filter((c) => c.userData.updateDetail);
     trees.forEach((t) => { t.visible = false; });
     this.renderer.setRenderTarget(target);
+    // Every material's program made now too, also of things not seen from the start (a bridge, a fence, a power
+    // line further on), so that none is made the first time one comes in sight, which would stop the picture.
+    this.renderer.compile(this.scene, camera);
     for (let k = 0; k < 4; k++) {
       camera.rotation.set(-0.1, (k * Math.PI) / 2, 0);
       camera.updateMatrixWorld();
@@ -249,7 +252,8 @@ export class FirstPersonView {
     const turn = Math.atan2(Math.sin(look - this.heading), Math.cos(look - this.heading));
     this.heading += Math.abs(turn) > 1.2 ? turn : turn * (1 - Math.exp(-realSeconds / TURN_SECONDS));
     const heading = this.heading;
-    const ground = this.world.heightAt(p.x, p.y);
+    // (On a bridge or under it, as the skier came to it.)
+    const ground = this.world.skierGround(p.x, p.y, heading);
     const speedShare = Math.min(1, (race.skier.speedKmh || 0) / 25);
     this.bob += realSeconds * BOB_RATE * Math.PI * 2 * (speedShare > 0.05 ? 1 : 0);
     // The legs as springs: the feet follow the snow, the body (the eyes) comes after on bent knees, so a bump is
@@ -274,7 +278,7 @@ export class FirstPersonView {
     // Skating, the eyes go over to each side in turn.
     this.camera.position.set(p.x * m + Math.cos(heading) * sway, this.eyeY, p.y * m + Math.sin(heading) * sway);
     // Looking a little down, more so downhill, as a skier looks at the way ahead.
-    const ahead = this.world.heightAt(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
+    const ahead = this.world.skierGround(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
     const slope = Math.atan2(ahead - ground, 8);
     this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25);
     this.camera.updateMatrixWorld();

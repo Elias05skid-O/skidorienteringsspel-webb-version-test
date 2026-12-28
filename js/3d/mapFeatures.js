@@ -216,10 +216,10 @@ export function readBlackPrint(rgba, width, height, metersPerPixel) {
     if (!changed) break;
   }
 
-  const { roads, powerLines: lines } = straightLines(black, building, width, height, metersPerPixel);
+  const { roads, powerLines: lines, fences } = straightLines(black, building, width, height, metersPerPixel, rgba);
   // Not through a built-up area (the olive green of settlements, with its rows of houses).
   const powerLines = lines.filter((line) => settledShare(rgba, width, height, line) < 0.2);
-  return { buildings, roads, powerLines, building, road };
+  return { buildings, roads, powerLines, fences, building, road };
 }
 
 /** The olive green of a built-up area (settlement) on the map. */
@@ -285,14 +285,15 @@ function rectangleOf(pixels, width) {
  * The long straight black lines (a Hough transform), each sorted by its look: thick with no ticks a road, with
  * ticks at even spacing a power line, others (north lines, fences) nothing.
  */
-function straightLines(black, building, width, height, m) {
+function straightLines(black, building, width, height, m, rgba) {
   const points = [];
   for (let i = 0; i < black.length; i++) if (black[i] && !building[i]) points.push(i);
   const roads = [];
   const powerLines = [];
+  const fences = [];
   // Thin long lines that are neither: three or more side by side are a power line's wires (see wireBundles).
   const thin = [];
-  if (points.length === 0) return { roads, powerLines };
+  if (points.length === 0) return { roads, powerLines, fences };
   const angles = 180;
   const diag = Math.ceil(Math.hypot(width, height));
   const rhos = diag * 2 + 1;
@@ -308,16 +309,54 @@ function straightLines(black, building, width, height, m) {
   for (const i of points) vote(i, 1);
   const used = new Uint8Array(black.length);
   const minPixels = LINE_MIN_METERS / m;
+  const fenceMin = FENCE_MIN_METERS / m;
   const gap = LINE_GAP_METERS / m;
   const blackAt = (x, y) => {
     const ix = Math.round(x);
     const iy = Math.round(y);
     return ix >= 0 && iy >= 0 && ix < width && iy < height && black[iy * width + ix] && !building[iy * width + ix];
   };
-  for (let round = 0; round < 60; round++) {
-    let best = 0;
-    for (let k = 1; k < votes.length; k++) if (votes[k] > votes[best]) best = k;
-    if (votes[best] < minPixels) break;
+  // The strongest line each round: from a heap of the candidates (the votes go down as lines are taken out, so
+  // one taken off the heap with fewer votes than it had is put back with those), not a look through them all.
+  const heap = [];
+  const push = (k, v) => {
+    heap.push([v, k]);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heap[p][0] >= heap[i][0]) break;
+      [heap[p], heap[i]] = [heap[i], heap[p]];
+      i = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let b = i;
+        if (l < heap.length && heap[l][0] > heap[b][0]) b = l;
+        if (r < heap.length && heap[r][0] > heap[b][0]) b = r;
+        if (b === i) break;
+        [heap[b], heap[i]] = [heap[i], heap[b]];
+        i = b;
+      }
+    }
+    return top;
+  };
+  for (let k = 0; k < votes.length; k++) if (votes[k] >= fenceMin) push(k, votes[k]);
+  for (let round = 0; round < LINE_ROUNDS; round++) {
+    let best = -1;
+    while (heap.length) {
+      const [v, k] = pop();
+      if (votes[k] === v) { best = k; break; }
+      if (votes[k] >= fenceMin) push(k, votes[k]);
+    }
+    if (best < 0 || votes[best] < fenceMin) break;
     const a = Math.floor(best / rhos);
     const rho = (best % rhos) - diag;
     // Along the line: the direction (dx, dy) and the side (nx, ny).
@@ -357,16 +396,39 @@ function straightLines(black, building, width, height, m) {
     }
     votes[best] = 0;
     for (const [t0, t1] of runs) {
-      if (t1 - t0 < minPixels) continue;
+      if (t1 - t0 < fenceMin) continue;
       // Thickness: the black across the line, on average.
       let across = 0;
       let samples = 0;
       let broad = 0;
       const hits = [];
+      const sideHits = [[], []];
       for (let t = t0; t <= t1; t++) {
         const x = ox + dx * t;
         const y = oy + dy * t;
-        if (!(blackAt(x, y) || blackAt(x + nx, y + ny) || blackAt(x - nx, y - ny))) { hits.push(0); continue; }
+        const sideTicks = (side) => {
+          let k = 0;
+          for (let s = TICK_FROM; s <= TICK_TO; s++) if (blackAt(x + nx * s * side, y + ny * s * side)) k++;
+          return k >= TICK_TO - TICK_FROM;
+        };
+        const sideNear = (side) => {
+          for (let s = TICK_FROM; s <= TICK_FROM + 2; s++) if (blackAt(x + nx * s * side, y + ny * s * side)) return true;
+          return false;
+        };
+        // A fence's tick: black a little out to the side that ends there (not another line going on out).
+        const sideOut = (side) => {
+          let k = 0;
+          for (let s = FENCE_TICK_FROM; s <= FENCE_TICK_TO; s++) if (blackAt(x + nx * s * side, y + ny * s * side)) k++;
+          if (k < 1) return false;
+          for (let s = FENCE_TICK_TO + 2; s <= FENCE_TICK_TO + 5; s++) if (blackAt(x + nx * s * side, y + ny * s * side)) return false;
+          return true;
+        };
+        if (!(blackAt(x, y) || blackAt(x + nx, y + ny) || blackAt(x - nx, y - ny))) {
+          hits.push(0);
+          sideHits[0].push(0);
+          sideHits[1].push(0);
+          continue;
+        }
         let w = 0;
         for (let s = -6; s <= 6; s++) if (blackAt(x + nx * s, y + ny * s)) w++;
         if (w <= 8) { across += w; samples++; } else broad++;
@@ -377,7 +439,12 @@ function straightLines(black, building, width, height, m) {
           for (let s = TICK_FROM; s <= TICK_TO; s++) if (blackAt(x + nx * s * side, y + ny * s * side)) k++;
           if (k >= TICK_TO - TICK_FROM) tick = 1;
         }
-        hits.push(tick);
+        // A power line's tick goes across the line, out on both sides; a fence's only out on one side, often
+        // slanting (a few pixels further out, on either side, then).
+        const tickBoth = tick && (sideTicks(1) ? sideNear(-1) : sideNear(1));
+        hits.push(tickBoth ? 1 : 0);
+        sideHits[0].push(sideOut(1) ? 1 : 0);
+        sideHits[1].push(sideOut(-1) ? 1 : 0);
       }
       const thick = samples ? across / samples : 0;
       // Ticks: short runs of hits, at even spacing.
@@ -390,9 +457,18 @@ function straightLines(black, building, width, height, m) {
         k = e;
       }
       const line = { x1: ox + dx * t0, y1: oy + dy * t0, x2: ox + dx * t1, y2: oy + dy * t1 };
-      const pylons = evenTicks(ticks, m);
-      // A thick line with ticks is a railway, not a power line (its line is thin).
-      if (pylons && thick * m < RAILWAY_METERS) {
+      const long = t1 - t0 >= minPixels;
+      const pylons = long ? evenTicks(ticks, m) : null;
+      // Ticks out on one side only: a fence.
+      // (A line across the whole map, as a north line, is no fence, whatever crosses it.)
+      // (Nor a lake's shore: water along one side.)
+      const fence = pylons || (t1 - t0) * m > FENCE_MAX_METERS || waterBeside(rgba, width, height, line)
+        ? null : fenceOf(sideHits, t0, m, thick);
+      if (fence) {
+        fences.push({ ...line, ...fence });
+      } else if (!long) {
+        // Too short for a road or a power line.
+      } else if (pylons && thick * m < RAILWAY_METERS) {
         powerLines.push({ ...line, pylons: pylons.map((t) => (t - t0) / (t1 - t0)) });
       } else if (thick * m >= ROAD_METERS && broad < samples * 0.3) {
         roads.push({ ...line, half: thick / 2 + 0.5 });
@@ -401,8 +477,76 @@ function straightLines(black, building, width, height, m) {
       }
     }
   }
-  powerLines.push(...wireBundles(thin, angles, m));
-  return { roads, powerLines: joinPieces(powerLines, m) };
+  powerLines.push(...wireBundles(thin, angles, m, rgba, width, height));
+  return { roads, powerLines: joinPieces(powerLines, m), fences };
+}
+
+/** A fence is at least this long (m) and at most this (one straight stretch) … */
+const FENCE_MIN_METERS = 25;
+const FENCE_MAX_METERS = 300;
+/** … its ticks looked for this far (pixels) out to its sides … */
+const FENCE_TICK_FROM = 3;
+const FENCE_TICK_TO = 6;
+/** … a tick a run of at most this many pixels along the line (a slanting one is a few) … */
+const FENCE_TICK_RUN = 7;
+/** … and at this spacing (m). */
+const FENCE_SPACING = [12, 45];
+/** A side black along more than this share of the line has another line beside it, not ticks. */
+const FENCE_SIDE_MOST = 0.3;
+/** A fence line this thick (m) or more, or with its ticks in pairs, is a high fence. */
+const HIGH_FENCE_METERS = 1.9;
+/** How many long lines are looked for on a map. */
+const LINE_ROUNDS = 90;
+
+/**
+ * A fence, from the ticks out to each side along a line: ticks at even spacing on one side and (nearly) none
+ * on the other. Returns { side (1 or -1, the side the ticks are on), high } or null.
+ */
+function fenceOf(sideHits, t0, m, thick) {
+  const ticksOf = (hits) => {
+    const out = [];
+    for (let k = 0; k < hits.length; k++) {
+      if (!hits[k]) continue;
+      let e = k;
+      while (e + 1 < hits.length && hits[e + 1]) e++;
+      if (e - k + 1 <= FENCE_TICK_RUN) out.push(t0 + (k + e) / 2);
+      k = e;
+    }
+    return out;
+  };
+  const sides = sideHits.map(ticksOf);
+  // Black out to a side most of the way is another line beside it (a road's other edge), not ticks.
+  const share = sideHits.map((hits) => hits.reduce((a, h) => a + h, 0) / Math.max(1, hits.length));
+  if (Math.max(...share) > FENCE_SIDE_MOST) return null;
+  for (const s of [0, 1]) {
+    const mine = sides[s];
+    const other = sides[1 - s];
+    if (mine.length < 5 || other.length > mine.length * 0.3) continue;
+    // Ticks in pairs (a high fence's two prongs): every other gap short.
+    const gaps = [];
+    for (let k = 1; k < mine.length; k++) gaps.push((mine[k] - mine[k - 1]) * m);
+    const sorted = [...gaps].sort((a, b) => a - b);
+    const shortGaps = gaps.filter((g) => g < 6 && g < sorted[Math.floor(sorted.length / 2)] * 0.5).length;
+    const paired = shortGaps >= gaps.length * 0.4;
+    const spots = paired ? mine.filter((_, k) => k === 0 || (mine[k] - mine[k - 1]) * m >= 6) : mine;
+    const even = evenSpacing(spots, m, FENCE_SPACING);
+    if (!even) continue;
+    return { side: s === 0 ? 1 : -1, high: paired || thick * m >= HIGH_FENCE_METERS, posts: even.length };
+  }
+  return null;
+}
+
+/** Whether marks along a line are at about even spacing, within [least, most] m: the marks, or null. */
+function evenSpacing(ticks, m, [least, most]) {
+  if (ticks.length < 4) return null;
+  const gaps = [];
+  for (let k = 1; k < ticks.length; k++) gaps.push(ticks[k] - ticks[k - 1]);
+  const typical = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+  if (typical * m < least || typical * m > most) return null;
+  const even = gaps.filter((g) => Math.abs(g / typical - Math.round(g / typical)) < 0.3 && g / typical < 3.5).length;
+  if (even < gaps.length * 0.65) return null;
+  if (ticks.length < 0.55 * ((ticks[ticks.length - 1] - ticks[0]) / typical + 1)) return null;
+  return ticks;
 }
 
 /** A line with ticks this thick (m) or more is a railway. */
@@ -473,7 +617,7 @@ const PYLON_EVERY_METERS = 50;
  * strip, the pylons little ticks across them): lines at the same angle, near each other, along the same stretch.
  * Each becomes one power line along their middle. North lines and fences stand alone, so are left out.
  */
-function wireBundles(thin, angles, m) {
+function wireBundles(thin, angles, m, rgba, width, height) {
   const out = [];
   const taken = new Set();
   for (let i = 0; i < thin.length; i++) {
@@ -488,7 +632,6 @@ function wireBundles(thin, angles, m) {
       }
     }
     if (bundle.length < WIRES_AT_LEAST) continue;
-    bundle.forEach((k) => taken.add(k));
     // Along the first line's way, from where the bundle starts to where it ends, in its middle.
     const base = thin[i];
     const ux = base.x2 - base.x1;
@@ -513,19 +656,68 @@ function wireBundles(thin, angles, m) {
     const line = { x1: base.x1 + dx * lo + nx * side, y1: base.y1 + dy * lo + ny * side,
       x2: base.x1 + dx * hi + nx * side, y2: base.y1 + dy * hi + ny * side };
     const span = hi - lo;
-    // The pylons: the ticks across the wires if they are at even spacing, else every PYLON_EVERY_METERS.
     const ticks = bundle.flatMap((k) => thin[k].ticks.map((p) => (p.x - base.x1) * dx + (p.y - base.y1) * dy - lo));
     ticks.sort((a, b) => a - b);
     const merged = [];
     for (const t of ticks) if (!merged.length || t - merged[merged.length - 1] > 3) merged.push(t);
+    // The pylons: the ticks across the wires if they are at even spacing; without them, wires only on a strip
+    // cleared for them (the yellow of open land between them, Arvidsjaur), else every PYLON_EVERY_METERS.
+    // Lines side by side with brown between are a road's edges (Lillehammer), not wires.
     let pylons = evenTicks(merged, m);
     if (!pylons) {
+      if (yellowShare(rgba, width, height, line) < 0.35) continue;
       const count = Math.max(1, Math.round(span * m / PYLON_EVERY_METERS));
       pylons = Array.from({ length: count + 1 }, (_, k) => (k / count) * span);
     }
+    bundle.forEach((k) => taken.add(k));
     out.push({ ...line, pylons: pylons.map((t) => Math.max(0, Math.min(1, t / span))) });
   }
   return out;
+}
+
+/** Whether a line has water (the map's blue) along much of one side, a few pixels out: a shore. */
+function waterBeside(rgba, width, height, line) {
+  const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+  const nx = -(line.y2 - line.y1) / length;
+  const ny = (line.x2 - line.x1) / length;
+  for (const side of [1, -1]) {
+    let water = 0;
+    let count = 0;
+    for (let t = 0; t <= length; t += 2) {
+      const x = Math.round(line.x1 + (line.x2 - line.x1) * t / length + nx * side * 6);
+      const y = Math.round(line.y1 + (line.y2 - line.y1) * t / length + ny * side * 6);
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const i = (y * width + x) * 4;
+      count++;
+      if (rgba[i + 2] > 170 && rgba[i] < 120) water++;
+    }
+    if (count && water / count > 0.4) return true;
+  }
+  return false;
+}
+
+/** How much of a line (its pixels, every 2) lies on the yellow of open land. */
+function yellowShare(rgba, width, height, line) {
+  const length = Math.hypot(line.x2 - line.x1, line.y2 - line.y1);
+  let yellow = 0;
+  let count = 0;
+  const nx = -(line.y2 - line.y1) / length;
+  const ny = (line.x2 - line.x1) / length;
+  for (let t = 0; t <= length; t += 2) {
+    for (const s of [-3, -1.5, 0, 1.5, 3]) {
+      const x = Math.round(line.x1 + (line.x2 - line.x1) * t / length + nx * s);
+      const y = Math.round(line.y1 + (line.y2 - line.y1) * t / length + ny * s);
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const i = (y * width + x) * 4;
+      const [r, g, b] = [rgba[i], rgba[i + 1], rgba[i + 2]];
+      // The wires themselves are not counted.
+      if (isBlack(r, g, b)) continue;
+      count++;
+      // Open land: light orange-yellow (r high, g a little lower, b well below); a road's fill is browner.
+      if (r > 230 && g > 120 && g < 240 && r - b > 70) yellow++;
+    }
+  }
+  return count ? yellow / count : 0;
 }
 
 /** How far (pixels) line b's middle is to the side of line a. */
@@ -564,3 +756,126 @@ function evenTicks(ticks, m) {
   return ticks;
 }
 
+
+/** The bridge symbol is looked for this far (m) round a junction of trails … */
+const BRIDGE_REACH_METERS = 30;
+/** … its brackets each a short black piece this long (m) … */
+const BRACKET_METERS = [3, 32];
+/** … beside the trail on top, this far (m) from its middle. */
+const BRACKET_SIDE_METERS = [1.5, 12];
+
+/**
+ * Bridges where two trails cross (ISSkiOM): the trail on top drawn between two brackets, short black lines
+ * along its sides with their ends bent out, the other trail going under, through the brackets' open sides.
+ * Looked for at the junctions of the trail network: black pieces round it that are short (not a road or a line
+ * going on through), two of them on either side of one trail and along it. Returns [{ x, y (pixels), angle (the
+ * way of the trail on top, radians on the map), over: [edge, …], under: [edge, …] }].
+ */
+export function findBridges(rgba, width, height, metersPerPixel, graph, building) {
+  const m = metersPerPixel;
+  const reach = Math.round(BRIDGE_REACH_METERS / m);
+  const bridges = [];
+  const isInk = (x, y) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return false;
+    const i = y * width + x;
+    return !building[i] && isBlack(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+  };
+  graph.nodes.forEach((node, k) => {
+    const edges = graph.edgesAt(k);
+    if (edges.length < 3) return;
+    const cx = Math.round(node.x);
+    const cy = Math.round(node.y);
+    // The black pieces in reach (8-connected), each with its pixels.
+    const side = reach * 2 + 1;
+    const seen = new Uint8Array(side * side);
+    const pieces = [];
+    for (let dy = -reach; dy <= reach; dy++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        const at = (dy + reach) * side + dx + reach;
+        if (seen[at] || dx * dx + dy * dy > reach * reach || !isInk(cx + dx, cy + dy)) continue;
+        const pixels = [];
+        const stack = [[dx, dy]];
+        seen[at] = 1;
+        let out = false;
+        while (stack.length) {
+          const [px, py] = stack.pop();
+          pixels.push([px, py]);
+          if (px * px + py * py > (reach - 1.5) * (reach - 1.5)) out = true;
+          for (let ny = -1; ny <= 1; ny++) {
+            for (let nx = -1; nx <= 1; nx++) {
+              const qx = px + nx;
+              const qy = py + ny;
+              if (qx * qx + qy * qy > reach * reach) continue;
+              const qa = (qy + reach) * side + qx + reach;
+              if (seen[qa] || !isInk(cx + qx, cy + qy)) continue;
+              seen[qa] = 1;
+              stack.push([qx, qy]);
+            }
+          }
+        }
+        // A piece going on out of reach is a line through (a road, a power line), not a bracket.
+        if (out || pixels.length < 4) continue;
+        pieces.push(pixels);
+      }
+    }
+    // Each piece: where it is and which way it lies (its long axis).
+    const shapes = [];
+    for (const pixels of pieces) {
+      let sx = 0;
+      let sy = 0;
+      for (const [x, y] of pixels) { sx += x; sy += y; }
+      const mx = sx / pixels.length;
+      const my = sy / pixels.length;
+      let xx = 0;
+      let yy = 0;
+      let xy = 0;
+      for (const [x, y] of pixels) { xx += (x - mx) ** 2; yy += (y - my) ** 2; xy += (x - mx) * (y - my); }
+      const angle = 0.5 * Math.atan2(2 * xy, xx - yy);
+      let longest = 0;
+      for (const [x, y] of pixels) longest = Math.max(longest, Math.abs((x - mx) * Math.cos(angle) + (y - my) * Math.sin(angle)));
+      const length = longest * 2 * m;
+      if (length < BRACKET_METERS[0] || length > BRACKET_METERS[1]) continue;
+      shapes.push({ mx, my, angle, length });
+    }
+    if (shapes.length < 2) return;
+    // The ways out of the junction.
+    const ways = edges.map((e) => {
+      const edge = graph.edge(e);
+      const from = edge.from === k;
+      const q = edge.pointAt(from ? Math.min(edge.length, 10 / m) : Math.max(0, edge.length - 10 / m));
+      return { edge: e, angle: Math.atan2(q.y - node.y, q.x - node.x) };
+    });
+    const lineTurn = (a, b) => {
+      let d = Math.abs(a - b) % Math.PI;
+      return Math.min(d, Math.PI - d);
+    };
+    // Two brackets on either side of a trail, lying along it.
+    let best = null;
+    for (const way of ways) {
+      const ux = Math.cos(way.angle);
+      const uy = Math.sin(way.angle);
+      const along = shapes.filter((s) => {
+        const across = Math.abs(-uy * s.mx + ux * s.my) * m;
+        const ahead = Math.abs(ux * s.mx + uy * s.my) * m;
+        return lineTurn(s.angle, way.angle) < 0.45 && across >= BRACKET_SIDE_METERS[0] && across <= BRACKET_SIDE_METERS[1]
+          && ahead < 20;
+      });
+      // A pair: one on each side, about as long, across from each other.
+      const pos = (s) => ({ across: -uy * s.mx + ux * s.my, ahead: (ux * s.mx + uy * s.my) * m, length: s.length });
+      const lefts = along.map(pos).filter((s) => s.across < 0);
+      const rights = along.map(pos).filter((s) => s.across > 0);
+      const paired = lefts.some((l) => rights.some((r) => Math.max(l.length, r.length) < 1.8 * Math.min(l.length, r.length)
+        && Math.abs(l.ahead - r.ahead) < 7));
+      if (!paired) continue;
+      const over = ways.filter((w) => lineTurn(w.angle, way.angle) < 0.5).map((w) => w.edge);
+      const under = ways.filter((w) => lineTurn(w.angle, way.angle) > 0.8).map((w) => w.edge);
+      if (over.length < 2 || under.length < 1) continue;
+      if (!best || along.length > best.count) best = { node: k, x: node.x, y: node.y, angle: way.angle, over, under, count: along.length };
+    }
+    if (best) {
+      delete best.count;
+      bridges.push(best);
+    }
+  });
+  return bridges;
+}
