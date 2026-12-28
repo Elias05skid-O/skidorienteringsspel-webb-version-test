@@ -20,8 +20,8 @@ const WIDE_METERS = 5;
 const NARROW_METERS = 1.3;
 /** Trees keep this far (m) from a trail's side. */
 const TREE_TRAIL_ROOM = 2.5;
-/** On maps larger than this (m²) the forest is thinned, so the trees stay as many as on a sprint map. */
-const FULL_FOREST_AREA = 1.6e6;
+/** On maps larger than this (m²) the forest is thinned. The forest is made only where one can see it (see forest), so all maps so far have it as dense as their ground says. */
+const FULL_FOREST_AREA = 40e6;
 /** The trees are in squares of this size (m), so those out of sight are not drawn. */
 const CHUNK_METERS = 120;
 /** No trees this near (m) a power line. */
@@ -418,21 +418,35 @@ function groundMeshFrom(heights, width, height, m, keep) {
   return new THREE.Mesh(geometry);
 }
 
-/** The ground's picture, twice the map's size: snow, with a little of the map's ground showing through. */
+/** The ground's picture is at most this many pixels on its longest side (graphics cards take 8192 at most). */
+const GROUND_IMAGE_MAX = 6144;
+
+/**
+ * The ground's picture, twice the map's size (less on a large map): snow, with a little of the map's ground
+ * showing through.
+ */
 function groundImage(ground, lakes, trailTypes, width, height, profile) {
-  const scale = 2;
+  const scale = Math.min(2, GROUND_IMAGE_MAX / Math.max(width, height));
   const canvas = document.createElement('canvas');
-  canvas.width = width * scale;
-  canvas.height = height * scale;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  // The map's column under each column of the picture.
+  const columns = new Int32Array(canvas.width);
+  for (let x = 0; x < canvas.width; x++) columns[x] = Math.min(width - 1, Math.floor(x / scale));
   const g = canvas.getContext('2d');
   const image = g.createImageData(canvas.width, canvas.height);
   const out = image.data;
   const snow = profile.snow;
-  let seed = 7;
-  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  // Quick random numbers (xorshift), from 0 to 1.
+  let seed = 2463534242;
+  const random = () => {
+    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296;
+  };
   for (let y = 0; y < canvas.height; y++) {
+    const row = Math.min(height - 1, Math.floor(y / scale)) * width;
     for (let x = 0; x < canvas.width; x++) {
-      const i = Math.floor(y / scale) * width + Math.floor(x / scale);
+      const i = row + columns[x];
       let c = snow.forest;
       if (lakes.label[i] >= 0) c = snow.lake;
       else if (ground[i] === Ground.OPEN || ground[i] === Ground.ROUGH_OPEN) c = snow.open;
@@ -909,142 +923,178 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   // The controls, the start and the finish stay in the open.
   const marks = [course.layout.start, course.layout.finish, ...course.layout.controls];
   const clearAround = 4 / m;
-
-  let seed = 12345;
-  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const kinds = Object.keys(profile.trees);
-  const byChunk = new Map();
-  // A fine grid of possible places; each is used with the chance its ground's density gives.
-  const cell = 2 / m;
-  const thin = Math.max(1, (width * height * m * m) / FULL_FOREST_AREA);
-  for (let gy = 0; gy < height; gy += cell) {
-    for (let gx = 0; gx < width; gx += cell) {
-      const x = gx + random() * cell;
-      const y = gy + random() * cell;
-      const ix = Math.floor(x);
-      const iy = Math.floor(y);
-      if (ix >= width || iy >= height) continue;
-      const i = iy * width + ix;
-      const spacing = profile.spacing[ground[i]];
-      if (nearTrail[i] || t[i] === 3 || cleared[i]) continue;
-      if (marks.some((p) => Math.hypot(p.x - x, p.y - y) < clearAround)) continue;
-      // The small things: young trees, stumps, tufts.
-      const small = UNDERGROWTH[ground[i]];
-      if (small) {
-        for (const thing of Object.keys(small)) {
-          if (random() > (2 * 2) / (small[thing] * small[thing] * thin)) continue;
-          const sx = x + (random() - 0.5) * cell;
-          const sy = y + (random() - 0.5) * cell;
-          let shape = thing;
-          let size = 1;
-          if (thing === 'young') {
-            shape = random() < (profile.trees.spruce ?? 0.5) ? 'spruce' : 'pine';
-            size = 0.8 + random() * 2.6;
-          } else if (thing === 'tuft') {
-            size = 0.25 + random() * 0.3;
-          } else {
-            size = 0.8 + random() * 0.5;
-          }
-          const key = `${Math.floor(sx * m / CHUNK_METERS)},${Math.floor(sy * m / CHUNK_METERS)},${shape}`;
-          if (!byChunk.has(key)) byChunk.set(key, []);
-          byChunk.get(key).push([sx * m, heightAt(sx, sy) - (thing === 'young' ? 0.15 : 0.05), sy * m, size,
-            random() * Math.PI * 2]);
-        }
-      }
-      if (!spacing) continue;
-      if (random() > (2 * 2) / (spacing * spacing * thin)) continue;
-      // The kind of tree: by the profile's shares.
-      let pick = random();
-      let kind = kinds[0];
-      for (const k of kinds) { pick -= profile.trees[k]; if (pick <= 0) { kind = k; break; } }
-      const key = `${Math.floor(x * m / CHUNK_METERS)},${Math.floor(y * m / CHUNK_METERS)},${kind}`;
-      if (!byChunk.has(key)) byChunk.set(key, []);
-      const size = profile.treeHeight[0] + random() * (profile.treeHeight[1] - profile.treeHeight[0]);
-      byChunk.get(key).push([x * m, heightAt(x, y) - 0.2, y * m, size, random() * Math.PI * 2]);
-    }
-  }
   const group = new THREE.Group();
   const material = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
   const shapes = {};
   for (const k of new Set([...kinds, 'spruce', 'pine'])) shapes[k] = treeGeometry(k, keep);
   shapes.tuft = tuftGeometry(keep);
   shapes.stump = stumpGeometry(keep);
+  // Far off a tree is a simple cone (some 12 triangles instead of 90), and the small things are not drawn.
+  const simple = {};
+  for (const k of Object.keys(shapes)) if (k !== 'tuft' && k !== 'stump') simple[k] = farTreeGeometry(k, keep);
   const matrix = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
-  const simple = {};
-  for (const k of Object.keys(shapes)) if (k !== 'tuft' && k !== 'stump') simple[k] = farTreeGeometry(k, keep);
-  // Far off a tree is a simple cone (some 12 triangles instead of 90), and the small things are not drawn.
-  const chunks = [];
-  for (const [key, trees] of byChunk) {
-    const [cx, cy, kind] = key.split(',');
-    const small = kind === 'tuft' || kind === 'stump';
-    const make = (shape) => {
-      const mesh = new THREE.InstancedMesh(shape, material, trees.length);
-      trees.forEach(([x, y, z, size, turn], i) => {
-        q.setFromAxisAngle(up, turn);
-        const flat = small ? 1 : 0.9;
-        matrix.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(size * flat, size, size * flat));
-        mesh.setMatrixAt(i, matrix);
-      });
-      mesh.computeBoundingSphere();
-      group.add(mesh);
-      return mesh;
-    };
-    const near = make(shapes[kind]);
-    const far = small ? null : make(simple[kind]);
-    if (far) far.visible = false;
-    chunks.push({ near, far, small, x: (Number(cx) + 0.5) * CHUNK_METERS, z: (Number(cy) + 0.5) * CHUNK_METERS });
-  }
+  const place = new THREE.Vector3();
+  const scale = new THREE.Vector3();
   const trianglesOf = (mesh) => (mesh ? mesh.count * mesh.geometry.attributes.position.count / 3 : 0);
-  for (const c of chunks) {
-    c.nearTriangles = trianglesOf(c.near);
-    c.farTriangles = trianglesOf(c.far);
+  // A fine grid of possible places (every 2 m); each is used with the chance its ground's density gives.
+  const cell = 2 / m;
+  const thin = Math.max(1, (width * height * m * m) / FULL_FOREST_AREA);
+
+  /**
+   * The trees of one square of the map (CHUNK_METERS each way), as instanced meshes, one for each kind of tree or
+   * thing: the same each time it is made (its own random numbers, from where it is).
+   */
+  const makeSquare = (square) => {
+    let seed = (square.cx * 73856093 ^ square.cy * 19349663 ^ 12345) >>> 0;
+    seed = seed % 2147483646 + 1;
+    const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const byKind = new Map();
+    const add = (kind, entry) => { if (!byKind.has(kind)) byKind.set(kind, []); byKind.get(kind).push(entry); };
+    const x0 = square.cx * CHUNK_METERS / m;
+    const y0 = square.cy * CHUNK_METERS / m;
+    const x1 = Math.min(width, x0 + CHUNK_METERS / m);
+    const y1 = Math.min(height, y0 + CHUNK_METERS / m);
+    for (let gy = y0; gy < y1; gy += cell) {
+      for (let gx = x0; gx < x1; gx += cell) {
+        const x = gx + random() * cell;
+        const y = gy + random() * cell;
+        const ix = Math.floor(x);
+        const iy = Math.floor(y);
+        if (ix >= width || iy >= height) continue;
+        const i = iy * width + ix;
+        if (nearTrail[i] || t[i] === 3 || cleared[i]) continue;
+        if (marks.some((p) => Math.hypot(p.x - x, p.y - y) < clearAround)) continue;
+        // The small things: young trees, stumps, tufts.
+        const small = UNDERGROWTH[ground[i]];
+        if (small) {
+          for (const thing of Object.keys(small)) {
+            if (random() > (2 * 2) / (small[thing] * small[thing] * thin)) continue;
+            const sx = x + (random() - 0.5) * cell;
+            const sy = y + (random() - 0.5) * cell;
+            let shape = thing;
+            let size = 1;
+            if (thing === 'young') {
+              shape = random() < (profile.trees.spruce ?? 0.5) ? 'spruce' : 'pine';
+              size = 0.8 + random() * 2.6;
+            } else if (thing === 'tuft') {
+              size = 0.25 + random() * 0.3;
+            } else {
+              size = 0.8 + random() * 0.5;
+            }
+            // Young trees in meshes of their own (shorter, set a little lower).
+            add(thing === 'young' ? `young-${shape}` : shape, [sx * m, heightAt(sx, sy) - (thing === 'young' ? 0.15 : 0.05),
+              sy * m, size, random() * Math.PI * 2]);
+          }
+        }
+        const spacing = profile.spacing[ground[i]];
+        if (!spacing) continue;
+        if (random() > (2 * 2) / (spacing * spacing * thin)) continue;
+        // The kind of tree: by the profile's shares.
+        let pick = random();
+        let kind = kinds[0];
+        for (const k of kinds) { pick -= profile.trees[k]; if (pick <= 0) { kind = k; break; } }
+        const size = profile.treeHeight[0] + random() * (profile.treeHeight[1] - profile.treeHeight[0]);
+        add(kind, [x * m, heightAt(x, y) - 0.2, y * m, size, random() * Math.PI * 2]);
+      }
+    }
+    square.parts = [];
+    for (const [key, trees] of byKind) {
+      const small = key === 'tuft' || key === 'stump';
+      const name = key.startsWith('young-') ? key.slice(6) : key;
+      const shape = shapes[name];
+      const near = new THREE.InstancedMesh(shape, material, trees.length);
+      trees.forEach(([x, y, z, size, turn], k) => {
+        q.setFromAxisAngle(up, turn);
+        const flat = key === 'tuft' || key === 'stump' ? 1 : 0.9;
+        matrix.compose(place.set(x, y, z), q, scale.set(size * flat, size, size * flat));
+        near.setMatrixAt(k, matrix);
+      });
+      near.computeBoundingSphere();
+      near.visible = false;
+      group.add(near);
+      let far = null;
+      if (!small) {
+        // The same places as the full trees (one list of where they stand for both).
+        far = new THREE.InstancedMesh(simple[name], material, trees.length);
+        far.instanceMatrix = near.instanceMatrix;
+        far.boundingSphere = near.boundingSphere;
+        far.visible = false;
+        group.add(far);
+      }
+      square.parts.push({ near, far, small, nearTriangles: trianglesOf(near), farTriangles: trianglesOf(far) });
+    }
+  };
+  const dropSquare = (square) => {
+    for (const part of square.parts) {
+      group.remove(part.near);
+      part.near.dispose();
+      if (part.far) group.remove(part.far);
+    }
+    square.parts = null;
+  };
+
+  // The squares of the map; each is made only when the eye comes within sight of it, and let go far behind.
+  const squares = [];
+  for (let cy = 0; cy * CHUNK_METERS < height * m; cy++) {
+    for (let cx = 0; cx * CHUNK_METERS < width * m; cx++) {
+      squares.push({ cx, cy, x: (cx + 0.5) * CHUNK_METERS, z: (cy + 0.5) * CHUNK_METERS, parts: null, distance: 0 });
+    }
   }
   let lastEye = null;
-  const stats = { triangles: 0, budget: TREE_TRIANGLE_BUDGET, full: false, hidden: 0 };
+  const stats = { triangles: 0, budget: TREE_TRIANGLE_BUDGET, full: false, hidden: 0, squares: 0 };
   /**
-   * Each frame (when the eye has moved a little): the chunks nearest the eye first, in full near it and simpler
-   * further off, as long as the triangles stay under TREE_TRIANGLE_BUDGET; the rest (the furthest) and all past
-   * `reach` (in the fog, not seen) are not drawn. Returns how many triangles are drawn and whether the budget
-   * was reached.
+   * Each frame: the squares within sight (`reach`, where the fog hides all) are made, a few a frame (all at
+   * once the first time), and those far behind let go, so only what can be seen is kept. When the eye has moved
+   * a little, what is drawn is chosen again: the squares nearest the eye first, in full near it and simpler
+   * further off, as long as the triangles stay under TREE_TRIANGLE_BUDGET; the furthest are left out when there
+   * are more. Returns how many triangles are drawn and whether the budget was reached.
    */
-  group.userData.updateDetail = (eye, reach = Infinity) => {
-    if (lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
-    lastEye = { x: eye.x, z: eye.z };
-    for (const c of chunks) {
-      // How far the eye is from the chunk's nearest side.
-      const dx = Math.max(0, Math.abs(eye.x - c.x) - CHUNK_METERS / 2);
-      const dz = Math.max(0, Math.abs(eye.z - c.z) - CHUNK_METERS / 2);
-      c.distance = Math.hypot(dx, dz);
+  group.userData.updateDetail = (eye, reach = 400) => {
+    const first = lastEye === null;
+    let changed = false;
+    for (const sq of squares) {
+      // How far the eye is from the square's nearest side.
+      const dx = Math.max(0, Math.abs(eye.x - sq.x) - CHUNK_METERS / 2);
+      const dz = Math.max(0, Math.abs(eye.z - sq.z) - CHUNK_METERS / 2);
+      sq.distance = Math.hypot(dx, dz);
+      if (sq.parts && sq.distance > reach + CHUNK_METERS) { dropSquare(sq); changed = true; }
     }
-    const order = [...chunks].sort((p, q) => p.distance - q.distance);
+    const wanted = squares.filter((sq) => !sq.parts && sq.distance <= reach).sort((p, r) => p.distance - r.distance);
+    for (const sq of first ? wanted : wanted.slice(0, SQUARES_A_FRAME)) { makeSquare(sq); changed = true; }
+    if (!changed && lastEye && Math.hypot(eye.x - lastEye.x, eye.z - lastEye.z) < 2) return stats;
+    lastEye = { x: eye.x, z: eye.z };
+    const order = squares.filter((sq) => sq.parts).sort((p, r) => p.distance - r.distance);
     let used = 0;
     let hidden = 0;
     let full = false;
-    for (const c of order) {
-      const show = (mesh, on) => { if (mesh) mesh.visible = on; };
-      if (c.distance > reach) { show(c.near, false); show(c.far, false); continue; }
-      if (c.small) {
-        const on = c.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
-        show(c.near, on);
-        if (on) used += c.nearTriangles;
-        continue;
+    const show = (mesh, on) => { if (mesh) mesh.visible = on; };
+    for (const sq of order) {
+      for (const c of sq.parts) {
+        if (sq.distance > reach) { show(c.near, false); show(c.far, false); continue; }
+        if (c.small) {
+          const on = sq.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
+          show(c.near, on);
+          if (on) used += c.nearTriangles;
+          continue;
+        }
+        const near = sq.distance < FULL_TREES_METERS;
+        const cost = near ? c.nearTriangles : c.farTriangles;
+        if (used + cost > TREE_TRIANGLE_BUDGET) {
+          full = true;
+          hidden++;
+          show(c.near, false);
+          show(c.far, false);
+          continue;
+        }
+        used += cost;
+        show(c.near, near);
+        show(c.far, !near);
       }
-      const near = c.distance < FULL_TREES_METERS;
-      const cost = near ? c.nearTriangles : c.farTriangles;
-      if (used + cost > TREE_TRIANGLE_BUDGET) {
-        full = true;
-        hidden++;
-        show(c.near, false);
-        show(c.far, false);
-        continue;
-      }
-      used += cost;
-      show(c.near, near);
-      show(c.far, !near);
     }
-    Object.assign(stats, { triangles: used, full, hidden });
+    Object.assign(stats, { triangles: used, full, hidden, squares: order.length });
     return stats;
   };
   return group;
@@ -1055,6 +1105,8 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
  * the furthest left out when there are more (see forest). The test site shows how near a map comes to it.
  */
 const TREE_TRIANGLE_BUDGET = 100000;
+/** Squares of forest made a frame while skiing (they take a few milliseconds each). */
+const SQUARES_A_FRAME = 2;
 /** Trees nearer than this (m, to their chunk's side) are drawn in full, further off simpler. */
 const FULL_TREES_METERS = 40;
 /** Young trees, stumps and tufts are drawn only this near (m). */

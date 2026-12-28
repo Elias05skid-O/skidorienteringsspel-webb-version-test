@@ -2,6 +2,7 @@
 // heights and the trail network.
 import { blockedWater } from './water.js';
 import { readTrailKinds } from './trailKinds.js';
+import { findSkiGrid } from './skiGrid.js';
 import { IS_TEST } from './site.js';
 import { TrailGraph, joinUnderSymbol } from './trailGraph.js';
 
@@ -173,6 +174,15 @@ function startSymbolRadius(map, start, metersPerPixel) {
 /** Whether the trails' kinds are read from the map (trailKinds.js); false: as the trail picture says. */
 const READ_TRAIL_KINDS = true;
 
+/** Courses whose trail picture is drawn from the OCAD file's trail symbols (tools/ocad): its kinds are right. */
+const OCAD_TRAIL_PICTURES = new Set(['internationella-2027-h21-medel-2027-02-09']);
+
+/** Whether a trail picture shows any green grid (3, or 4 under a narrow trail). */
+function hasGrid(types) {
+  for (let i = 0; i < types.length; i++) if (types[i] === 3 || types[i] === 4) return true;
+  return false;
+}
+
 /** The colours of an image's pixels (RGBA bytes). */
 function mapPixels(image, width, height) {
   const canvas = document.createElement('canvas');
@@ -210,9 +220,22 @@ export class Course {
     this.blocked = null;
     // The kind of each trail as the map draws it (a thick line wide, a thin one narrow, white dashes inside a
     // snowmobile track, skied as fast as a wide trail), and the trail picture put right by it (trailKinds.js).
-    const read = READ_TRAIL_KINDS ? readTrailKinds(mapPixels(map, this.width, this.height), this.width, this.height,
-      this.graph, this.metersPerPixel, trailTypes) : null;
+    const ocad = OCAD_TRAIL_PICTURES.has(this.id);
+    const pixels = READ_TRAIL_KINDS || ocad ? mapPixels(map, this.width, this.height) : null;
+    // A trail picture made from an OCAD file's symbols (tools/ocad) has the kinds right already: they are kept.
+    const read = READ_TRAIL_KINDS ? readTrailKinds(pixels, this.width, this.height, this.graph, this.metersPerPixel,
+      trailTypes, { trustTypes: ocad }) : null;
     this.trailTypes = read ? read.types : trailTypes;
+    // An OCAD trail picture has only the trails, not the green grid: it is read from the map (skiGrid.js). (Only
+    // there: on the other maps the trail picture's grid is what the speeds were made with.)
+    if (ocad && !hasGrid(this.trailTypes)) {
+      const grid = findSkiGrid(pixels, this.width, this.height, this.metersPerPixel);
+      if (grid) {
+        if (this.trailTypes === trailTypes) this.trailTypes = trailTypes.slice();
+        const t = this.trailTypes;
+        for (let i = 0; i < t.length; i++) if (grid[i]) t[i] = t[i] === 0 ? 3 : t[i] === 1 ? 4 : t[i];
+      }
+    }
     /** The trail picture as exported, before trailKinds.js put it right (for Dagens bana before then). */
     this.exportedTrailTypes = trailTypes;
     /** For each edge of the network: 'wide', 'narrow', 'scooter', or null if not known. */

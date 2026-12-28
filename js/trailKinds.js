@@ -15,10 +15,12 @@ const PAINT_METERS = 8;
  * picture put right by it (types as in course.js: 1 narrow, 2 wide, 3 and 4 the green grid, left as they are);
  * also where the snowmobile tracks are (1 in `scooter`).
  */
-export function readTrailKinds(rgba, width, height, graph, metersPerPixel, types) {
+export function readTrailKinds(rgba, width, height, graph, metersPerPixel, types, { trustTypes = false } = {}) {
   const edges = graph.edges;
   const measured = edges.map((edge) => measure(rgba, width, height, edge.points));
-  const split = thicknessSplit(measured, edges);
+  // With trustTypes (a trail picture from the OCAD file's symbols) wide and narrow are as the picture says;
+  // only the snowmobile tracks are read from the map.
+  const split = trustTypes ? null : thicknessSplit(measured, edges);
   let kinds = measured.map((m) => {
     if (!m) return null;
     if (m.scooter) return 'scooter';
