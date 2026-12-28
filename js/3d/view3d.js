@@ -8,7 +8,7 @@ import { IS_TEST } from '../site.js';
 import { placeOf } from './places.js';
 import { SkierRig } from './skier3d.js';
 import { Snowfall, thumbCompass, RaceSounds, startPlace, finishCrowd, SkiTracks } from './extras.js';
-import { clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder } from './look.js';
+import { clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder, TreeSnow, treeShadowMaterial, shadowStrip } from './look.js';
 
 /** The eyes are this high (m) above the snow. */
 const EYE_HEIGHT = 1.7;
@@ -16,8 +16,11 @@ const EYE_HEIGHT = 1.7;
 const BOB_METERS = 0.035;
 /** Pushes per second, at full speed. */
 const BOB_RATE = 1.1;
-/** The height of the eyes follows the ground this smoothly (seconds). */
-const HEIGHT_SECONDS = 0.25;
+/** The legs as springs (per second², per second): a bump is taken in the knees, and the body settles again. */
+const KNEE_SPRING = 90;
+const KNEE_DAMPING = 13;
+/** The knees bend at most this much (m) on a bump. */
+const KNEE_BEND_MOST = 0.35;
 /** The map holder's picture has this many pixels each way. */
 const HOLDER_PIXELS = 1024;
 /** The map holder, as seen: low on the chest, or lifted up to read. */
@@ -42,6 +45,10 @@ export class FirstPersonView {
     this.vignette = document.createElement('div');
     this.vignette.className = 'view3d-vignette';
     this.canvas.after(this.vignette);
+    // A film's grain over the picture (drawn by the page: costs the 3D nothing).
+    this.grain = grainPicture();
+    this.grain.className = 'view3d-grain';
+    this.vignette.after(this.grain);
     this.hint.textContent = 'Bygger 3D-världen …';
     this.canvas.after(this.hint);
     // The test site: how much of the trees' budget is drawn (world.js, TREE_TRIANGLE_BUDGET).
@@ -81,8 +88,8 @@ export class FirstPersonView {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(sky.horizon);
     this.scene.fog = new THREE.Fog(sky.fog, sky.fogNear, sky.fogFar);
-    this.scene.add(new THREE.HemisphereLight(0xeaf2ff, 0xc4ccd6, 2.0));
-    const sun = new THREE.DirectionalLight(sky.sun, 1.9);
+    this.scene.add(new THREE.HemisphereLight(sky.skyLight ?? 0xeaf2ff, sky.groundLight ?? 0xc4ccd6, sky.skyLightStrength ?? 2.0));
+    const sun = new THREE.DirectionalLight(sky.sun, sky.light ?? 1.9);
     sun.position.copy(sunDirection(sky));
     this.scene.add(sun);
     this.dome = skyDome(sky, sky.fogFar + 40);
@@ -108,9 +115,16 @@ export class FirstPersonView {
     this.crowd = finishCrowd(layout.finish, Math.atan2(layout.finish.x - last.x, last.y - layout.finish.y),
       this.world.heightAt, m, free);
     this.scene.add(this.crowd.group);
-    this.tracks = new SkiTracks();
+    this.tracks = new SkiTracks(2400, sunDirection(sky));
     this.tracks.heightAt = meters;
     this.scene.add(this.tracks.mesh);
+    // The skier's own shadow on the snow, long in the low sun.
+    this.shadow = new THREE.InstancedMesh(shadowStrip(), treeShadowMaterial('person', this.world.ground3d, sky), 1);
+    this.shadow.frustumCulled = false;
+    this.shadow.renderOrder = 1;
+    this.scene.add(this.shadow);
+    this.treeSnow = new TreeSnow();
+    this.scene.add(this.treeSnow.points);
     if (this.place.snowfall !== 0) {
       this.snow = new Snowfall();
       this.scene.add(this.snow.points);
@@ -122,8 +136,8 @@ export class FirstPersonView {
     // The skier's own skis, poles and arms, and the map holder: drawn after the world, in the eyes' space, so the
     // snow or a tree never cuts them.
     this.rigScene = new THREE.Scene();
-    this.rigScene.add(new THREE.HemisphereLight(0xf2f7ff, 0x9aa4ae, 2.2));
-    const rigSun = new THREE.DirectionalLight(sky.sun, 1.2);
+    this.rigScene.add(new THREE.HemisphereLight(sky.skyLight ?? 0xf2f7ff, 0x9aa4ae, (sky.skyLightStrength ?? 2.0) * 1.05));
+    const rigSun = new THREE.DirectionalLight(sky.sun, (sky.light ?? 1.9) * 0.6);
     rigSun.position.set(-0.5, 1, 0.4);
     this.rigScene.add(rigSun);
     this.rigCamera = new THREE.PerspectiveCamera(70, 1, 0.02, 20);
@@ -238,11 +252,24 @@ export class FirstPersonView {
     const ground = this.world.heightAt(p.x, p.y);
     const speedShare = Math.min(1, (race.skier.speedKmh || 0) / 25);
     this.bob += realSeconds * BOB_RATE * Math.PI * 2 * (speedShare > 0.05 ? 1 : 0);
-    const target = ground + EYE_HEIGHT + Math.sin(this.bob) * BOB_METERS * speedShare;
-    this.eyeY = this.eyeY == null ? target : this.eyeY + (target - this.eyeY) * (1 - Math.exp(-realSeconds / HEIGHT_SECONDS));
+    // The legs as springs: the feet follow the snow, the body (the eyes) comes after on bent knees, so a bump is
+    // taken in the legs, not as stiff legs (a spring and damper between the feet and the body).
+    const stand = ground + EYE_HEIGHT + Math.sin(this.bob) * BOB_METERS * speedShare;
+    if (this.eyeY == null) { this.eyeY = stand; this.eyeSpeed = 0; }
+    const dt = Math.min(0.05, realSeconds);
+    for (let k = 0; k < 4; k++) {
+      const pull = KNEE_SPRING * (stand - this.eyeY) - KNEE_DAMPING * this.eyeSpeed;
+      this.eyeSpeed += pull * (dt / 4);
+      this.eyeY += this.eyeSpeed * (dt / 4);
+    }
+    // The knees bend at most so far, and the body never goes below them.
+    this.eyeY = Math.min(stand + 0.12, Math.max(stand - KNEE_BEND_MOST, this.eyeY));
+    // How much the knees are bent now (m): the skis come up towards the eyes.
+    this.knees = stand - this.eyeY;
     clock.value += realSeconds;
     const sway = this.rig.update(realSeconds, { speedKmh: race.skier.speedKmh, trail: race.trail?.key ?? 'none',
       braking: !!race.braking,
+      knees: this.knees ?? 0,
       grade: Number.isFinite(race.grade) ? race.grade : 0 });
     // Skating, the eyes go over to each side in turn.
     this.camera.position.set(p.x * m + Math.cos(heading) * sway, this.eyeY, p.y * m + Math.sin(heading) * sway);
@@ -258,6 +285,12 @@ export class FirstPersonView {
         + (drawn.full ? ` · taket nått, ${drawn.hidden} skogsbitar längst bort dolda` : '');
       this.meter.classList.toggle('full', drawn.full);
     }
+    // The skier's shadow, from the feet along the ground away from the sun.
+    this.shadowMatrix ??= new THREE.Matrix4();
+    this.shadowMatrix.makeScale(1.8, 1.8, 1.8).setPosition(p.x * m, ground, p.y * m);
+    this.shadow.setMatrixAt(0, this.shadowMatrix);
+    this.shadow.instanceMatrix.needsUpdate = true;
+    this.treeSnow.update(realSeconds, () => this.world.treeNear?.(this.camera.position));
     this.powder.update(realSeconds, { speedKmh: race.skier.speedKmh || 0, braking: !!race.braking });
 
     this.dome.position.copy(this.camera.position);
@@ -330,6 +363,8 @@ export class FirstPersonView {
     this.world?.dispose();
     this.rig?.dispose();
     this.powder?.dispose();
+    this.treeSnow?.dispose();
+    if (this.shadow) { this.shadow.geometry.dispose(); this.shadow.material.dispose(); }
     this.wire?.dispose();
     if (this.dome) { this.dome.material.uniforms.clouds.value.dispose(); this.dome.material.dispose(); this.dome.geometry.dispose(); }
     this.holderTexture?.dispose();
@@ -337,5 +372,22 @@ export class FirstPersonView {
     this.canvas.remove();
     this.hint.remove();
     this.vignette.remove();
+    this.grain.remove();
   }
+}
+
+/** A picture of film grain (noise round mid grey), laid over the view (and moved a little, see the page's style). */
+function grainPicture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 900;
+  canvas.height = 600;
+  const g = canvas.getContext('2d');
+  const image = g.createImageData(900, 600);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const v = 128 + (Math.random() + Math.random() + Math.random() - 1.5) * 70;
+    image.data[i] = image.data[i + 1] = image.data[i + 2] = v;
+    image.data[i + 3] = 255;
+  }
+  g.putImageData(image, 0, 0);
+  return canvas;
 }

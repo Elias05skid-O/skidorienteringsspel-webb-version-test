@@ -166,6 +166,15 @@ h1, h2, h3 { margin: 0; }
 }
 .view3d-hint.faded { opacity: 0; }
 /* The view's corners a little darker, as through a camera. */
+.race-map canvas.view3d-grain {
+  position: absolute; inset: auto; left: -40px; top: -40px; width: calc(100% + 80px); height: calc(100% + 80px);
+  pointer-events: none; opacity: 0.08; mix-blend-mode: overlay; cursor: default;
+  animation: view3d-grain 0.5s steps(1) infinite;
+}
+@keyframes view3d-grain {
+  0% { transform: translate(0, 0); } 20% { transform: translate(-23px, 13px); } 40% { transform: translate(31px, -7px); }
+  60% { transform: translate(-11px, -29px); } 80% { transform: translate(17px, 37px); } 100% { transform: translate(0, 0); }
+}
 .view3d-vignette {
   position: absolute; inset: 0; pointer-events: none;
   background: radial-gradient(ellipse at center, transparent 55%, rgba(10, 18, 30, 0.22) 100%);

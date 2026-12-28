@@ -3,7 +3,7 @@
 // controls, the start and the finish from the course. A place's look (the kind of trees, how dense) comes from
 // its profile (places.js). Map pixel (x, y) is world (x · m, height, y · m), m the meters per pixel: north is -z.
 import * as THREE from '../vendor/three.min.js';
-import { linear, windInTrees, glintingSnow } from './look.js';
+import { linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, sunDirection } from './look.js';
 import { isWater } from '../water.js';
 import { TrailType } from '../course.js';
 import { isBlack, readBlackPrint } from './mapFeatures.js';
@@ -114,16 +114,27 @@ export function buildWorld(course, profile) {
   const lakes = findLakes(ground, width, height);
   marshes(ground, lakes, width, height);
 
-  const heights = groundHeights(course, lakes, width, height);
-  const heightAt = (x, y) => heights.at(x, y);
   const group = new THREE.Group();
   const disposables = [];
   const keep = (thing) => { disposables.push(thing); return thing; };
+  const heights = groundHeights(course, lakes, width, height);
+  const trails = trailsOf(course, m);
+  // Deep snow off the trails: the ground raised by the snow on it, in drifts (fractal noise); the trails are
+  // the snow packed down, in a shallow trough.
+  deepSnow(heights, course, ground, lakes, trails.kinds, m, width, height);
+  const heightAt = (x, y) => heights.at(x, y);
+  // The heights for the shaders (the shadows lie on the snow): one value at each corner of the ground's grid.
+  const heightMap = new THREE.DataTexture(heights.grid, heights.columns, heights.rows, THREE.RedFormat, THREE.FloatType);
+  heightMap.needsUpdate = true;
+  keep(heightMap);
+  const ground3d = { heightMap, columns: heights.columns, rows: heights.rows, stepMeters: heights.step * m };
 
   // The ground: snow, with the map's open land, lakes and roads a little different.
   const groundTexture = keep(groundImage(ground, lakes, course.trailTypes, width, height, profile));
   const groundMesh = groundMeshFrom(heights, width, height, m, keep);
   const snowMaterial = keep(new THREE.MeshLambertMaterial({ map: groundTexture }));
+  // The snow's surface: fine wind-blown ripples and dimples (a picture of fractal noise, as normals).
+  snowSurface(snowMaterial, width * m, height * m, keep);
   glintingSnow(snowMaterial);
   groundMesh.material = snowMaterial;
   // The big meshes (the ground, the trails, the groomed areas, the houses) are cut in squares, so that only the
@@ -131,9 +142,8 @@ export function buildWorld(course, profile) {
   group.add(chunked(groundMesh, keep));
 
   group.add(chunkedAll(groomedAreas(course, heightAt, m, width, height, keep), keep));
-  const trails = trailsOf(course, m);
   group.add(chunkedAll(trailMeshes(course, heightAt, m, keep, trails.kinds), keep));
-  const trees = forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trails.kinds);
+  const trees = forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trails.kinds, ground3d);
   group.add(trees);
   group.add(chunkedAll(houses(print.buildings, heightAt, m, width, keep), keep));
   group.add(powerLines(print.powerLines, heightAt, m, keep));
@@ -144,6 +154,10 @@ export function buildWorld(course, profile) {
     heightAt,
     /** Each frame: the trees near the eye drawn in full, those further off simpler (see forest). */
     updateDetail: trees.userData.updateDetail,
+    /** A tree near the eye and in sight, for snow falling from it (see forest), or null. */
+    treeNear: trees.userData.treeNear,
+    /** The heights for shaders (see treeShadowMaterial). */
+    ground3d,
     /** The ground under a place on the map, as the trails are drawn (a TrailType, see trailsOf). */
     trailUnder: trails.under,
     dispose() { for (const d of disposables) d.dispose(); },
@@ -326,6 +340,96 @@ function groundHeights(course, lakes, width, height) {
       return (h(c, r) * (1 - tx) + h(c + 1, r) * tx) * (1 - ty) + (h(c, r + 1) * (1 - tx) + h(c + 1, r + 1) * tx) * ty;
     },
   };
+}
+
+/**
+ * Deep snow: off the trails the ground lies under some 0.2 to 0.7 m of snow, in drifts and soft mounds (fractal
+ * noise in three sizes), going down to the trails over a few meters (they are the snow packed down), and to the
+ * roads (ploughed). Adds to the ground's heights.
+ */
+function deepSnow(heights, course, ground, lakes, kinds, m, width, height) {
+  const { columns, rows, step, grid } = heights;
+  const cellMeters = step * m;
+  const out = new Float32Array(columns * rows).fill(1e6);
+  const t = course.trailTypes;
+  const at = (c, r) => {
+    const x = Math.min(width - 1, Math.round(c * step));
+    const y = Math.min(height - 1, Math.round(r * step));
+    return y * width + x;
+  };
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < columns; c++) {
+      const i = at(c, r);
+      const g = ground[i];
+      if (t[i] === 3 || t[i] === 4 || g === Ground.PAVED || g === Ground.GRAVEL || g === Ground.BUILDING) out[r * columns + c] = 0;
+    }
+  }
+  const half = { wide: WIDE_METERS / 2 + 1, scooter: SCOOTER_METERS / 2, narrow: NARROW_METERS / 2 };
+  course.graph.edges.forEach((edge, number) => {
+    const side = half[kinds[number]] ?? NARROW_METERS / 2;
+    const pts = edge.points;
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k];
+      const q = pts[k + 1] ?? p;
+      const steps = Math.max(1, Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / (step / 2)));
+      for (let j = 0; j < steps; j++) {
+        const x = p.x + (q.x - p.x) * j / steps;
+        const y = p.y + (q.y - p.y) * j / steps;
+        const c0 = Math.round(x / step);
+        const r0 = Math.round(y / step);
+        for (let r = r0 - 2; r <= r0 + 2; r++) {
+          for (let c = c0 - 2; c <= c0 + 2; c++) {
+            if (r < 0 || c < 0 || r >= rows || c >= columns) continue;
+            const d = Math.max(0, Math.hypot(c * step - x, r * step - y) * m - side);
+            if (d < out[r * columns + c]) out[r * columns + c] = d;
+          }
+        }
+      }
+    }
+  });
+  // How far each corner is from the nearest trail's side (meters): out from the corners near a trail.
+  const diagonal = cellMeters * Math.SQRT2;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < columns; c++) {
+      const i = r * columns + c;
+      let v = out[i];
+      if (c > 0) v = Math.min(v, out[i - 1] + cellMeters);
+      if (r > 0) {
+        v = Math.min(v, out[i - columns] + cellMeters);
+        if (c > 0) v = Math.min(v, out[i - columns - 1] + diagonal);
+        if (c < columns - 1) v = Math.min(v, out[i - columns + 1] + diagonal);
+      }
+      out[i] = v;
+    }
+  }
+  for (let r = rows - 1; r >= 0; r--) {
+    for (let c = columns - 1; c >= 0; c--) {
+      const i = r * columns + c;
+      let v = out[i];
+      if (c < columns - 1) v = Math.min(v, out[i + 1] + cellMeters);
+      if (r < rows - 1) {
+        v = Math.min(v, out[i + columns] + cellMeters);
+        if (c < columns - 1) v = Math.min(v, out[i + columns + 1] + diagonal);
+        if (c > 0) v = Math.min(v, out[i + columns - 1] + diagonal);
+      }
+      out[i] = v;
+    }
+  }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < columns; c++) {
+      const i = r * columns + c;
+      const x = c * cellMeters;
+      const z = r * cellMeters;
+      const d = out[i];
+      if (d <= 0.6) continue;
+      const share = d >= 7 ? 1 : ((d - 0.6) / 6.4) ** 2 * (3 - 2 * ((d - 0.6) / 6.4));
+      // Drifts some 40 m across, with mounds of 20 and 10 m in them (the noise's octaves); the small ripples are
+      // in the snow's surface (snowSurface). On a lake, thinner and flatter.
+      const lake = lakes.label[at(c, r)] >= 0;
+      const depth = lake ? 0.08 + 0.12 * valueNoise(x / 25, z / 25, 3) : 0.15 + 0.6 * valueNoise(x / 40, z / 40, 1);
+      grid[i] += depth * share;
+    }
+  }
 }
 
 /** The size of the squares the big meshes are cut in (m): small enough that most are out of sight. */
@@ -854,8 +958,13 @@ const BARK = linear([0.33, 0.27, 0.22]);
 const PINE_BARK_HIGH = linear([0.62, 0.38, 0.22]);
 
 /** A tree's shape, 1 m high, with colours: a spruce (cones down to the snow) or a pine (a crown up high). */
-function treeGeometry(kind, keep) {
+function treeGeometry(kind, keep, variant = 0) {
   const parts = [];
+  // Each variant a little different: its layers wider or narrower, higher or lower, more or less snow.
+  let seed = 9173 + variant * 7919 + (kind === 'pine' ? 31 : 0);
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const vary = (v, by) => (variant ? v * (1 + (random() - 0.5) * 2 * by) : v);
+  const snowLine = variant ? 0.3 + random() * 0.25 : 0.4;
   const colored = (geometry, color) => {
     const n = geometry.attributes.position.count;
     const colors = new Float32Array(n * 3);
@@ -878,17 +987,21 @@ function treeGeometry(kind, keep) {
     // Slender, as the pines on the heaths round Arvidsjaur: a long bare trunk and a narrow crown.
     const layers = [[0.58, 0.11, 0.18], [0.7, 0.095, 0.16], [0.82, 0.065, 0.15]];
     for (const [y, r, h] of layers) {
-      const crown = new THREE.ConeGeometry(r, h, 6, 1);
-      crown.translate(0, y + h / 2, 0);
-      colored(crown, (py) => (py > y + h * 0.35 ? SNOW_ON_BRANCHES : PINE_NEEDLES));
+      const crown = new THREE.ConeGeometry(vary(r, 0.25), vary(h, 0.15), 6, 1);
+      const off = variant ? (random() - 0.5) * 0.05 : 0;
+      crown.translate(off, y + h / 2, -off);
+      colored(crown, (py) => (py > y + h * snowLine ? SNOW_ON_BRANCHES : PINE_NEEDLES));
     }
   } else {
     trunk(0.25, 0.03);
-    const layers = [[0.1, 0.24, 0.38], [0.36, 0.18, 0.32], [0.6, 0.12, 0.26], [0.8, 0.06, 0.2]];
+    const layers = variant === 2
+      ? [[0.08, 0.2, 0.3], [0.3, 0.17, 0.28], [0.5, 0.13, 0.24], [0.68, 0.09, 0.2], [0.84, 0.05, 0.16]]
+      : [[0.1, 0.24, 0.38], [0.36, 0.18, 0.32], [0.6, 0.12, 0.26], [0.8, 0.06, 0.2]];
     for (const [y, r, h] of layers) {
-      const cone = new THREE.ConeGeometry(r, h, 7, 1);
+      const cone = new THREE.ConeGeometry(vary(r, 0.15), vary(h, 0.1), 7, 1);
+      cone.rotateY(random() * Math.PI);
       cone.translate(0, y + h / 2, 0);
-      colored(cone, (py) => (py > y + h * 0.45 ? SNOW_ON_BRANCHES : SPRUCE_NEEDLES));
+      colored(cone, (py) => (py > y + h * (snowLine + 0.05) ? SNOW_ON_BRANCHES : SPRUCE_NEEDLES));
     }
   }
   const merged = mergeGeometries(parts);
@@ -917,7 +1030,7 @@ function mergeGeometries(list) {
  * The trees: spaced as dense as the map's ground says (profile.spacing, meters between trees), never on trails,
  * lakes, open land or roads, in squares (CHUNK_METERS) so those out of sight are skipped.
  */
-function forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trailKinds) {
+function forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trailKinds, ground3d) {
   // Nothing stands on a trail: for each place, how far it is (in tenths of a meter, at most 25.5 m) out from where
   // one skis fast on the nearest trail (its width as drawn, the room the race gives beside it, a wide trail's
   // banks), and 0 on the trails of the map's own trail picture and on the groomed areas. A tree, stump or tuft
@@ -968,12 +1081,20 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   const material = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
   windInTrees(material);
   const shapes = {};
-  for (const k of new Set([...kinds, 'spruce', 'pine'])) shapes[k] = treeGeometry(k, keep);
+  for (const k of new Set([...kinds, 'spruce', 'pine'])) {
+    for (let v = 0; v < TREE_VARIANTS; v++) shapes[v ? `${k}~${v}` : k] = treeGeometry(k, keep, v);
+  }
   shapes.tuft = tuftGeometry(keep);
   shapes.stump = stumpGeometry(keep);
   // Far off a tree is a simple cone (some 12 triangles instead of 90), and the small things are not drawn.
   const simple = {};
-  for (const k of Object.keys(shapes)) if (k !== 'tuft' && k !== 'stump') simple[k] = farTreeGeometry(k, keep);
+  for (const k of Object.keys(shapes)) if (k !== 'tuft' && k !== 'stump' && !k.includes('~')) simple[k] = farTreeGeometry(k, keep);
+  // The trees' shadows on the snow, in the low sun (look.js): one strip for each tree, laid on the ground.
+  const shadowGeometry = shadowStrip(keep);
+  const shadowMaterials = {
+    spruce: keep(treeShadowMaterial('spruce', ground3d, profile.sky)),
+    pine: keep(treeShadowMaterial('pine', ground3d, profile.sky)),
+  };
   const matrix = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
@@ -1030,6 +1151,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
             const reach = thing === 'young' ? size * crownShare(shape) : 0.4;
             if (!fits(sx, sy, reach) || cleared[ii]) continue;
             // Young trees in meshes of their own (shorter, set a little lower).
+            if (thing === 'young') { const v = Math.floor(random() * TREE_VARIANTS); if (v) shape = `${shape}~${v}`; }
             add(thing === 'young' ? `young-${shape}` : shape, [sx * m, heightAt(sx, sy) - (thing === 'young' ? 0.15 : 0.05),
               sy * m, size, random() * Math.PI * 2]);
           }
@@ -1043,6 +1165,8 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
         for (const k of kinds) { pick -= profile.trees[k]; if (pick <= 0) { kind = k; break; } }
         const size = profile.treeHeight[0] + random() * (profile.treeHeight[1] - profile.treeHeight[0]);
         if (!fits(x, y, size * crownShare(kind))) continue;
+        const variant = Math.floor(random() * TREE_VARIANTS);
+        if (variant) kind = `${kind}~${variant}`;
         add(kind, [x * m, heightAt(x, y) - 0.2, y * m, size, random() * Math.PI * 2]);
       }
     }
@@ -1050,6 +1174,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     for (const [key, trees] of byKind) {
       const small = key === 'tuft' || key === 'stump';
       const name = key.startsWith('young-') ? key.slice(6) : key;
+      const base = name.split('~')[0];
       const shape = shapes[name];
       const near = new THREE.InstancedMesh(shape, material, trees.length);
       trees.forEach(([x, y, z, size, turn], k) => {
@@ -1064,13 +1189,23 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       let far = null;
       if (!small) {
         // The same places as the full trees (one list of where they stand for both).
-        far = new THREE.InstancedMesh(simple[name], material, trees.length);
+        far = new THREE.InstancedMesh(simple[base], material, trees.length);
         far.instanceMatrix = near.instanceMatrix;
         far.boundingSphere = near.boundingSphere;
         far.visible = false;
         group.add(far);
       }
-      square.parts.push({ near, far, small, nearTriangles: trianglesOf(near), farTriangles: trianglesOf(far) });
+      // Shadows of the grown trees (young trees and small things cast none worth drawing).
+      let shadow = null;
+      if (!small && !key.startsWith('young-')) {
+        shadow = new THREE.InstancedMesh(shadowGeometry, shadowMaterials[base] ?? shadowMaterials.spruce, trees.length);
+        shadow.instanceMatrix = near.instanceMatrix;
+        shadow.frustumCulled = false;
+        shadow.visible = false;
+        shadow.renderOrder = 1;
+        group.add(shadow);
+      }
+      square.parts.push({ near, far, shadow, small, nearTriangles: trianglesOf(near), farTriangles: trianglesOf(far) });
     }
   };
   const dropSquare = (square) => {
@@ -1078,6 +1213,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       group.remove(part.near);
       part.near.dispose();
       if (part.far) group.remove(part.far);
+      if (part.shadow) { group.remove(part.shadow); part.shadow.dispose(); }
     }
     square.parts = null;
   };
@@ -1148,6 +1284,22 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
    * TREE_TRIANGLE_BUDGET. Returns how many triangles are drawn and whether the budget was reached.
    * `camera`: the eyes (their way and width of view); without it all round is in sight.
    */
+  /** A grown tree in sight, 12 to 60 m from the eye, at random: { x, y, z, size } (world meters), or null. */
+  group.userData.treeNear = (eye) => {
+    const near = squares.filter((sq) => sq.parts && sq.seen && sq.distance < 60);
+    if (!near.length) return null;
+    const sq = near[Math.floor(Math.random() * near.length)];
+    const parts = sq.parts.filter((c) => c.shadow && c.near.count);
+    if (!parts.length) return null;
+    const part = parts[Math.floor(Math.random() * parts.length)];
+    for (let tries = 0; tries < 6; tries++) {
+      part.near.getMatrixAt(Math.floor(Math.random() * part.near.count), matrix);
+      matrix.decompose(place, q, scale);
+      const d = Math.hypot(place.x - eye.x, place.z - eye.z);
+      if (d > 12 && d < 60) return { x: place.x, y: place.y, z: place.z, size: scale.y };
+    }
+    return null;
+  };
   group.userData.updateDetail = (eye, reach = 400, camera = null) => {
     const first = lastEye === null;
     let changed = false;
@@ -1220,6 +1372,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     const show = (mesh, on) => { if (mesh) mesh.visible = on; };
     for (const sq of order) {
       for (const c of sq.parts) {
+        show(c.shadow, sq.seen && !sq.behind && sq.distance < SHADOW_METERS);
         if (sq.distance > reach || sq.behind || !sq.seen) { show(c.near, false); show(c.far, false); continue; }
         if (c.small) {
           const on = sq.distance < SMALL_THINGS_METERS && used + c.nearTriangles <= TREE_TRIANGLE_BUDGET;
@@ -1262,6 +1415,10 @@ const HIDDEN_DEPTH = 3.5;
 /** … where the line of sight (to its trees this high, m) goes below the treetops (this high, m) on the way. */
 const SEEN_AT_METERS = 6;
 const TREETOP_METERS = 12;
+/** Each kind of tree comes in this many shapes (treeGeometry's variants). */
+const TREE_VARIANTS = 3;
+/** Trees' shadows are drawn this near (m, to their square's side). */
+const SHADOW_METERS = 110;
 /** Squares of forest are made while skiing for at most this many milliseconds a frame. */
 const MAKE_MS_A_FRAME = 5;
 /** A square is made when it comes within this much (radians) beside the view, so it is there as one turns … */

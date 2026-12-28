@@ -7,9 +7,247 @@ import * as THREE from '../vendor/three.min.js';
 /** Seconds since the world was made: the wind and the clouds move with it. */
 export const clock = { value: 0 };
 
-/** The sun's direction (towards it, normalized) for a place's sky. */
+/**
+ * The sun's direction (towards it, normalized) for a place's sky: low in the south-west, as on a winter
+ * afternoon in the golden hour (sunHeight: how high).
+ */
 export function sunDirection(sky) {
-  return new THREE.Vector3(-0.4, sky.sunHeight, -0.8).normalize();
+  return new THREE.Vector3(0.45, sky.sunHeight, 0.9).normalize();
+}
+
+/** Smooth value noise in fractal octaves (three), from 0 to 1, the same for the same place and seed. */
+export function valueNoise(x, y, seed = 0) {
+  const hash = (i, j) => {
+    let h = (i * 374761393 + j * 668265263 + seed * 2147483647) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const smooth = (px, py) => {
+    const i = Math.floor(px);
+    const j = Math.floor(py);
+    let tx = px - i;
+    let ty = py - j;
+    tx = tx * tx * (3 - 2 * tx);
+    ty = ty * ty * (3 - 2 * ty);
+    const a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * tx;
+    const b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * tx;
+    return a + (b - a) * ty;
+  };
+  return (smooth(x, y) * 0.57 + smooth(x * 2.03 + 5.2, y * 2.03 + 1.3) * 0.29 + smooth(x * 4.1 + 9.7, y * 4.1 + 3.1) * 0.14);
+}
+
+/**
+ * The snow's surface: fine ripples blown by the wind and soft dimples, as normals from fractal noise (worked out
+ * once, a picture that repeats every 6 m), on the ground's material: the low sun brings them out.
+ */
+export function snowSurface(material, widthMeters, heightMeters, keep) {
+  const size = 256;
+  const h = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Repeating: the noise on a torus (four corners mixed).
+      const u = x / size;
+      const v = y / size;
+      const n = (px, py) => valueNoise(px, py, 7) * 0.7 + Math.sin((px + valueNoise(px * 0.5, py * 0.5, 8) * 3) * 6.2) * 0.08;
+      const s = 8;
+      h[y * size + x] = n(u * s, v * s) * (1 - u) * (1 - v) + n((u - 1) * s, v * s) * u * (1 - v)
+        + n(u * s, (v - 1) * s) * (1 - u) * v + n((u - 1) * s, (v - 1) * s) * u * v;
+    }
+  }
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const at = (i, j) => h[((j + size) % size) * size + ((i + size) % size)];
+      const dx = (at(x + 1, y) - at(x - 1, y)) * 6;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * 6;
+      const l = Math.hypot(dx, dy, 1);
+      const o = (y * size + x) * 4;
+      data[o] = Math.round((-dx / l * 0.5 + 0.5) * 255);
+      data[o + 1] = Math.round((dy / l * 0.5 + 0.5) * 255);
+      data[o + 2] = Math.round((1 / l * 0.5 + 0.5) * 255);
+      data[o + 3] = 255;
+    }
+  }
+  const texture = keep(new THREE.DataTexture(data, size, size, THREE.RGBAFormat));
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(widthMeters / 6, heightMeters / 6);
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  material.normalMap = texture;
+  material.normalScale = new THREE.Vector2(0.7, 0.7);
+}
+
+/** How long a shadow is for each meter of height, in the place's sun (at most 4.5: a long winter shadow). */
+export function shadowLength(sky) {
+  const sun = sunDirection(sky);
+  return Math.min(4.5, Math.hypot(sun.x, sun.z) / Math.max(0.05, sun.y));
+}
+
+/** A strip across (x from -1 to 1) and along (z from 0 to 1), in 8 steps, for a shadow laid on the ground. */
+export function shadowStrip(keep) {
+  const g = new THREE.PlaneGeometry(2, 1, 1, 8);
+  g.rotateX(-Math.PI / 2);
+  g.translate(0, 0, 0.5);
+  return keep ? keep(g) : g;
+}
+
+/**
+ * A shadow on the snow, from the low sun, laid along the ground (the heights from ground3d): for each instance
+ * (its place and height from the instance's matrix) a shape: a spruce's long cone, a pine's trunk and crown, or
+ * a person; and round the foot a soft dark ring where it meets the snow (contact). Drawn by taking the darker of
+ * the shadow and what is there (MIN), so shadows over each other are no darker than one, as real ones; fading
+ * out further off.
+ */
+export function treeShadowMaterial(kind, ground3d, sky) {
+  const sun = sunDirection(sky);
+  const along = new THREE.Vector2(-sun.x, -sun.z).normalize();
+  const shape = { spruce: 0, pine: 1, person: 2 }[kind] ?? 0;
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.MinEquation,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    uniforms: {
+      heightMap: { value: ground3d.heightMap },
+      grid: { value: new THREE.Vector3(ground3d.columns, ground3d.rows, ground3d.stepMeters) },
+      along: { value: along },
+      reach: { value: shadowLength(sky) },
+      shade: { value: new THREE.Color(0.6, 0.67, 0.84) },
+    },
+    defines: { SHAPE: shape },
+    vertexShader: `uniform sampler2D heightMap; uniform vec3 grid; uniform vec2 along; uniform float reach;
+      varying vec2 vAt; varying float vSize; varying float vFar;
+      float groundAt(vec2 xz) {
+        vec2 g = clamp(xz / grid.z, vec2(0.0), grid.xy - 1.001);
+        ivec2 i = ivec2(floor(g)); vec2 t = fract(g);
+        float a = texelFetch(heightMap, i, 0).r; float b = texelFetch(heightMap, i + ivec2(1, 0), 0).r;
+        float c = texelFetch(heightMap, i + ivec2(0, 1), 0).r; float d = texelFetch(heightMap, i + ivec2(1, 1), 0).r;
+        return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+      }
+      void main() {
+        vec3 foot = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+        float size = length(vec3(instanceMatrix[1][0], instanceMatrix[1][1], instanceMatrix[1][2]));
+        float wide = SHAPE == 2 ? 0.45 : size * (SHAPE == 1 ? 0.13 : 0.24);
+        float len = size * reach;
+        float a = -wide * 0.7 + position.z * (len + wide * 1.4);
+        float c = position.x * wide * 1.2;
+        vec2 across = vec2(-along.y, along.x);
+        vec2 xz = foot.xz + along * a + across * c;
+        vAt = vec2(a / len, c);
+        vSize = size;
+        vec4 world = vec4(xz.x, groundAt(xz) + 0.07, xz.y, 1.0);
+        vec4 view = viewMatrix * world;
+        vFar = -view.z;
+        gl_Position = projectionMatrix * view;
+      }`,
+    fragmentShader: `uniform vec3 shade; uniform float reach; varying vec2 vAt; varying float vSize; varying float vFar;
+      void main() {
+        float v = vAt.x;
+        float c = abs(vAt.y);
+        float a = 0.0;
+        if (SHAPE == 0) {
+          float r = vSize * 0.22 * (1.0 - v);
+          a = (v > 0.0 && v < 1.0) ? 1.0 - smoothstep(r * 0.6, r, c) : 0.0;
+        } else if (SHAPE == 1) {
+          float trunk = (v > 0.0 && v < 0.6) ? 1.0 - smoothstep(0.08, 0.2, c) : 0.0;
+          vec2 e = vec2((v - 0.8) / 0.22, c / (vSize * 0.1));
+          a = max(trunk * 0.8, 1.0 - smoothstep(0.6, 1.0, length(e)));
+        } else {
+          float body = (v > 0.0 && v < 0.85) ? 1.0 - smoothstep(0.12, 0.26, c * (1.0 + v * 0.3)) : 0.0;
+          vec2 e = vec2((v - 0.92) / 0.07, c / 0.13);
+          a = max(body, 1.0 - smoothstep(0.7, 1.0, length(e)));
+        }
+        // Where it meets the snow, a little darker round its foot.
+        float foot = 1.0 - smoothstep(0.0, 1.0, length(vec2(v * vSize * reach, c)) / (SHAPE == 2 ? 0.5 : 1.4));
+        float strength = mix(0.85, 1.0, foot) * (1.0 - smoothstep(70.0, 105.0, vFar));
+        a = max(a * 0.85, foot * 0.9) * strength;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(mix(vec3(1.0), shade, a), 1.0);
+      }`,
+  });
+}
+
+/**
+ * Now and then snow falls from a tree near by: a load slides off the branches and comes down as a cloud of
+ * powder that drifts in the wind and settles. In the world, near the skier.
+ */
+export class TreeSnow {
+  constructor(count = 400) {
+    this.count = count;
+    this.positions = new Float32Array(count * 3);
+    this.velocity = new Float32Array(count * 3);
+    this.life = new Float32Array(count);
+    this.alpha = new Float32Array(count);
+    this.next = 0;
+    this.wait = 2 + Math.random() * 3;
+    this.geometry = new THREE.BufferGeometry();
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    this.geometry.setAttribute('alpha', new THREE.BufferAttribute(this.alpha, 1));
+    this.material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `attribute float alpha; varying float vAlpha;
+        void main() { vAlpha = alpha; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(0.35 * 900.0 / -mv.z, 1.0, 64.0); }`,
+      fragmentShader: `varying float vAlpha;
+        void main() { vec2 d = gl_PointCoord - 0.5; float r = dot(d, d); if (r > 0.25) discard;
+          gl_FragColor = vec4(vec3(0.95, 0.96, 1.0), vAlpha * (1.0 - r * 4.0));
+          #include <colorspace_fragment>
+        }`,
+    });
+    this.points = new THREE.Points(this.geometry, this.material);
+    this.points.frustumCulled = false;
+  }
+
+  /** Each frame: now and then a tree (treeNear) lets its snow go; what falls drifts down. */
+  update(seconds, treeNear, wind = 0.6) {
+    this.wait -= seconds;
+    if (this.wait <= 0) {
+      this.wait = 3 + Math.random() * 6;
+      const tree = treeNear?.();
+      if (tree) {
+        const top = tree.y + tree.size * (0.45 + Math.random() * 0.4);
+        const n = 50 + Math.floor(Math.random() * 40);
+        const delay = Math.random() * 0.2;
+        for (let k = 0; k < n; k++) {
+          const i = this.next;
+          this.next = (this.next + 1) % this.count;
+          const angle = Math.random() * Math.PI * 2;
+          const r = Math.random() * tree.size * 0.15;
+          this.positions.set([tree.x + Math.cos(angle) * r, top - Math.random() * 1.5, tree.z + Math.sin(angle) * r], i * 3);
+          this.velocity.set([(Math.random() - 0.5) * 0.6, -Math.random() * 1.5, (Math.random() - 0.5) * 0.6], i * 3);
+          this.life[i] = 2.5 + Math.random() * 2 + delay;
+        }
+      }
+    }
+    for (let i = 0; i < this.count; i++) {
+      if (this.life[i] <= 0) { this.alpha[i] = 0; continue; }
+      this.life[i] -= seconds;
+      const o = i * 3;
+      // Falling, slowed by the air (the powder hangs), drifting with the wind.
+      this.velocity[o + 1] = Math.max(-3, this.velocity[o + 1] - 3 * seconds) * (1 - seconds * 1.2);
+      this.velocity[o] += (wind * 0.5 - this.velocity[o]) * seconds * 0.8;
+      this.positions[o] += this.velocity[o] * seconds;
+      this.positions[o + 1] += this.velocity[o + 1] * seconds;
+      this.positions[o + 2] += this.velocity[o + 2] * seconds;
+      this.alpha[i] = Math.min(1, this.life[i] * 0.6) * 0.5;
+    }
+    this.geometry.attributes.position.needsUpdate = true;
+    this.geometry.attributes.alpha.needsUpdate = true;
+  }
+
+  dispose() {
+    this.geometry.dispose();
+    this.material.dispose();
+  }
 }
 
 /** A colour from sRGB numbers (0–1) to the linear ones the shaders and vertex colours work in. */
@@ -229,7 +467,7 @@ export function glintingSnow(material) {
  * the eyes' space (with the skis), drifting back and falling.
  */
 export class SnowPowder {
-  constructor(count = 260) {
+  constructor(count = 420) {
     this.count = count;
     this.positions = new Float32Array(count * 3);
     this.velocity = new Float32Array(count * 3);
@@ -246,7 +484,7 @@ export class SnowPowder {
       fog: false,
       vertexShader: `attribute float alpha; varying float vAlpha;
         void main() { vAlpha = alpha; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
-          gl_PointSize = 0.05 * 900.0 / -mv.z; }`,
+          gl_PointSize = clamp(0.03 * 900.0 / -mv.z, 1.0, 22.0); }`,
       fragmentShader: `varying float vAlpha;
         void main() { vec2 d = gl_PointCoord - 0.5; float r = dot(d, d); if (r > 0.25) discard;
           gl_FragColor = vec4(vec3(0.94, 0.96, 1.0), vAlpha * (1.0 - r * 4.0));
@@ -258,17 +496,21 @@ export class SnowPowder {
   }
 
   /** Throws up powder from under the skis (`feet`, the eyes' space) and moves what is in the air. */
-  update(seconds, { speedKmh = 0, braking = false, feetY = -1.55, feetZ = -0.75 }) {
+  update(seconds, { speedKmh = 0, braking = false, feetY = -1.0, feetZ = -2.4 }) {
     const speed = speedKmh / 3.6;
-    this.debt += seconds * (speed > 1 ? speed * 9 + (braking ? 120 : 0) : 0);
+    // Braking (the snowplough), the skis' edges throw up a spray of snow.
+    this.debt += seconds * (speed > 1 ? speed * 9 + (braking ? 90 + speed * 25 : 0) : 0);
     while (this.debt >= 1) {
       this.debt -= 1;
       const i = this.next;
       this.next = (this.next + 1) % this.count;
       const side = Math.random() < 0.5 ? -1 : 1;
-      this.positions.set([side * (0.08 + Math.random() * 0.2), feetY + 0.02, feetZ + 0.3 + Math.random() * 0.5], i * 3);
-      const kick = braking ? 1.6 : 0.6;
-      this.velocity.set([side * Math.random() * kick, 0.4 + Math.random() * kick, speed * (0.25 + Math.random() * 0.25)], i * 3);
+      // From under the skis (in the eyes' space, where the skis are drawn); braking, from their edges, thrown
+      // out to the sides and ahead (the snowplough pushes the snow before it).
+      this.positions.set([side * (0.15 + Math.random() * 0.35), feetY + 0.02, feetZ + Math.random() * 1.1], i * 3);
+      const kick = braking ? 1.8 : 0.6;
+      this.velocity.set([side * (0.3 + Math.random()) * kick, 0.4 + Math.random() * kick,
+        braking ? -speed * (0.05 + Math.random() * 0.15) : speed * (0.25 + Math.random() * 0.25)], i * 3);
       this.life[i] = 0.5 + Math.random() * 0.5;
     }
     for (let i = 0; i < this.count; i++) {
@@ -299,14 +541,19 @@ export class SnowPowder {
  */
 const GRADE = `
   vec3 gradeColor(vec3 c) {
-    c = c / (1.0 + max(c - 1.0, 0.0) * 1.2);
-    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    c = mix(vec3(l), c, 1.14);
-    c *= mix(vec3(0.94, 0.98, 1.07), vec3(1.03, 1.0, 0.96), smoothstep(0.03, 0.5, l));
+    // A film's curve (toe and shoulder): the darks a little lifted and soft, the brightest snow rolled off
+    // gently, not clipped.
     c = max(c, 0.0);
-    // More contrast round the middle (in linear light: darker darks, whites kept).
-    c = mix(c, pow(c, vec3(1.12)), 0.6);
-    return c;
+    vec3 x = c * 1.08;
+    c = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+    c = c * 1.07;
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    // Golden hour on film: warm light, cool blue shadows (split toning), a little more colour.
+    c = mix(vec3(l), c, 1.1);
+    c *= mix(vec3(0.9, 0.97, 1.1), vec3(1.05, 1.0, 0.93), smoothstep(0.08, 0.7, l));
+    // The blacks never quite black, as on film.
+    c = c * 0.97 + vec3(0.012, 0.014, 0.02);
+    return clamp(c, 0.0, 1.0);
   }
 `;
 
@@ -318,5 +565,5 @@ export function gradeColours(renderer) {
     /vec3 CustomToneMapping\( vec3 color \) \{[^}]*\}/,
     GRADE + '\nvec3 CustomToneMapping( vec3 color ) { return gradeColor( color * toneMappingExposure ); }');
   renderer.toneMapping = THREE.CustomToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMappingExposure = 1.1;
 }

@@ -112,7 +112,8 @@ export class SkierRig {
     this.skiPoses = this.skiPoses ? this.skiPoses.map((p, i) => mixPose(p, poses[i], blend)) : poses;
     this.skis.forEach((ski, i) => {
       const p = this.skiPoses[i];
-      ski.position.set(p.x, GROUND + p.lift, FEET + p.z);
+      // Bent knees (a bump taken in the legs): the skis come up towards the eyes.
+      ski.position.set(p.x, GROUND + p.lift + (state.knees || 0) * 0.8, FEET + p.z);
       ski.rotation.set(p.pitch, p.yaw, 0);
     });
     // Skating, the body goes over onto each ski in turn.

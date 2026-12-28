@@ -21,7 +21,10 @@ const DEFAULT = {
     trailEdge: [235, 239, 245],
     groomed: [222, 229, 237],
   },
-  sky: { top: 0x8fb4d9, horizon: 0xdfe8f1, fog: 0xdde5ee, fogNear: 60, fogFar: 320, sun: 0xfff1dc, sunHeight: 0.35 },
+  // The golden hour: the sun low in the south-west, just come out, its light warm; the sky deep blue above and
+  // warm towards the horizon; the shadows long and blue.
+  sky: { top: 0x5f8ccc, horizon: 0xf1dcc6, fog: 0xe6dcd2, fogNear: 60, fogFar: 320, sun: 0xffb36b, sunHeight: 0.24,
+    light: 2.8, skyLight: 0xb8cdf0, groundLight: 0xd9c7b5, skyLightStrength: 1.55, clouds: 0.42 },
 };
 
 /**
@@ -34,7 +37,7 @@ const ARVIDSJAUR = {
   trees: { pine: 0.85, spruce: 0.15 },
   treeHeight: [9, 17],
   spacing: [8.5, 0, 25, 5.5, 4.5, 3.5, 14, 0, 0, 0, 8.5, 25, 0],
-  sky: { ...DEFAULT.sky, sunHeight: 0.18, fogFar: 360 },
+  sky: { ...DEFAULT.sky, sunHeight: 0.2, fogFar: 360 },
 };
 
 const PLACES = [

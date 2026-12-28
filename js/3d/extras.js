@@ -10,8 +10,24 @@ export class Snowfall {
     for (let i = 0; i < positions.length; i++) positions[i] = (Math.random() - 0.5) * size;
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    this.material = new THREE.PointsMaterial({ color: 0xffffff, size: 0.07, transparent: true, opacity: 0.85,
-      depthWrite: false });
+    // Round, soft flakes, never bigger than a few pixels however near the eye one falls.
+    this.material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: true,
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]),
+      vertexShader: `#include <fog_pars_vertex>
+        void main() { vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = clamp(0.07 * 900.0 / -mvPosition.z, 1.0, 7.0);
+          #include <fog_vertex>
+        }`,
+      fragmentShader: `#include <fog_pars_fragment>
+        void main() { vec2 d = gl_PointCoord - 0.5; float r = dot(d, d); if (r > 0.25) discard;
+          gl_FragColor = vec4(1.0, 1.0, 1.0, 0.85 * (1.0 - r * 3.0));
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }`,
+    });
     this.points = new THREE.Points(this.geometry, this.material);
     this.points.frustumCulled = false;
     this.time = 0;
@@ -347,23 +363,34 @@ export function finishCrowd(finish, heading, heightAt, m, free) {
 }
 
 /**
- * The skier's own tracks in the snow, off the trails: two grooves from the skis, laid as one goes, the oldest
- * taken away when there are many.
+ * The skier's own tracks in the snow, off the trails: for each ski a groove pressed into the snow (its floor in
+ * shadow, the wall towards the sun lit, the other dark, the snow pushed up a little at its sides), and the holes
+ * of the poles beside them, laid as one goes; the oldest taken away when there are many. Shaded as the low sun
+ * would light a groove, so it looks deep though it lies on the snow.
  */
 export class SkiTracks {
-  constructor(max = 3000) {
+  constructor(max = 2400, sun = new THREE.Vector3(0.45, 0.24, 0.9).normalize()) {
     this.max = max;
-    this.positions = new Float32Array(max * 6 * 3 * 2);
+    this.sun = sun;
+    // Each step: two skis × five strips (lip, wall, floor, wall, lip) × 6 vertices, and two pole holes × 6.
+    this.perStep = (2 * 5 + 2) * 6;
+    this.positions = new Float32Array(max * this.perStep * 3);
+    this.colors = new Float32Array(max * this.perStep * 3);
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    this.geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
+    const normals = new Float32Array(max * this.perStep * 3);
+    for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
+    this.geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     this.geometry.setDrawRange(0, 0);
-    this.material = new THREE.MeshBasicMaterial({ color: 0x9fb0c4, transparent: true, opacity: 0.55, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    this.material = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4 });
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.frustumCulled = false;
     this.count = 0;
     this.next = 0;
     this.last = null;
+    this.steps = 0;
   }
 
   /** Each frame: where the skier is (world meters), the ground's height there, and whether to lay tracks. */
@@ -373,32 +400,72 @@ export class SkiTracks {
     const dx = x - this.last.x;
     const dz = z - this.last.z;
     const length = Math.hypot(dx, dz);
-    if (length < 0.6) return;
+    if (length < 0.35) return;
     if (length > 6) { this.last = { x, z }; return; }
     const rx = -dz / length;
     const rz = dx / length;
+    // How the sun falls across the track: the wall facing it lit, the other in shade.
+    const facing = rx * this.sun.x + rz * this.sun.z;
+    // As the snow (lit by the same light), the floor and the wall away from the sun darker and bluer.
+    const lit = [0.98, 0.93, 0.86];
+    const shade = [0.42, 0.5, 0.68];
+    const floor = [0.55, 0.62, 0.78];
+    const lip = [0.93, 0.93, 0.95];
+    const wallA = facing > 0 ? shade : lit;
+    const wallB = facing > 0 ? lit : shade;
     const p = this.positions;
-    for (const side of [-0.17, 0.17]) {
-      const w = 0.045;
-      const quad = [
-        [this.last.x + rx * (side - w), this.last.z + rz * (side - w)],
-        [this.last.x + rx * (side + w), this.last.z + rz * (side + w)],
-        [x + rx * (side + w), z + rz * (side + w)],
-        [x + rx * (side - w), z + rz * (side - w)],
+    const c = this.colors;
+    let o = this.next * this.perStep * 3;
+    const quad = (a0, a1, colour, lift = 0.02) => {
+      const corners = [
+        [this.last.x + rx * a0, this.last.z + rz * a0],
+        [this.last.x + rx * a1, this.last.z + rz * a1],
+        [x + rx * a1, z + rz * a1],
+        [x + rx * a0, z + rz * a0],
       ];
-      const order = [0, 1, 2, 0, 2, 3];
-      let o = this.next * 18;
-      for (const k of order) {
-        const [qx, qz] = quad[k];
-        p[o++] = qx;
-        p[o++] = heightAt(qx, qz) + 0.02;
-        p[o++] = qz;
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        const [qx, qz] = corners[k];
+        p[o] = qx; p[o + 1] = heightAt(qx, qz) + lift; p[o + 2] = qz;
+        c[o] = colour[0]; c[o + 1] = colour[1]; c[o + 2] = colour[2];
+        o += 3;
       }
-      this.next = (this.next + 1) % (this.max * 2);
-      this.count = Math.min(this.count + 1, this.max * 2);
+    };
+    for (const side of [-0.15, 0.15]) {
+      quad(side - 0.075, side - 0.05, lip, 0.025);
+      quad(side - 0.05, side - 0.03, wallA);
+      quad(side - 0.03, side + 0.03, floor);
+      quad(side + 0.03, side + 0.05, wallB);
+      quad(side + 0.05, side + 0.075, lip, 0.025);
     }
-    this.geometry.setDrawRange(0, this.count * 6);
+    // The poles' holes, every other step on each side in turn, some 0.45 m out.
+    this.steps++;
+    const hole = (side) => {
+      const hx = x + rx * side;
+      const hz = z + rz * side;
+      const r = 0.035;
+      const corners = [[hx - r, hz - r], [hx + r, hz - r], [hx + r, hz + r], [hx - r, hz + r]];
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        const [qx, qz] = corners[k];
+        p[o] = qx; p[o + 1] = heightAt(qx, qz) + 0.02; p[o + 2] = qz;
+        c[o] = 0.35; c[o + 1] = 0.42; c[o + 2] = 0.58;
+        o += 3;
+      }
+    };
+    const plant = this.steps % 4;
+    hole(plant === 0 ? -0.45 : 0);
+    hole(plant === 2 ? 0.45 : 0);
+    if (plant !== 0 && plant !== 2) {
+      // No hole this step: the two small squares hidden under the floor of the left ski's track.
+      for (let k = o - 36; k < o; k += 3) { p[k] = x; p[k + 1] = -1e4; p[k + 2] = z; }
+    } else {
+      const unused = plant === 0 ? o - 18 : o - 36;
+      for (let k = unused; k < unused + 18; k += 3) { p[k] = x; p[k + 1] = -1e4; p[k + 2] = z; }
+    }
+    this.next = (this.next + 1) % this.max;
+    this.count = Math.min(this.count + 1, this.max);
+    this.geometry.setDrawRange(0, this.count * this.perStep);
     this.geometry.attributes.position.needsUpdate = true;
+    this.geometry.attributes.color.needsUpdate = true;
     this.last = { x, z };
   }
 
