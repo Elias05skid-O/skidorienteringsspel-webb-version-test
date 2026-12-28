@@ -151,8 +151,8 @@ export class FirstPersonView {
     this.onResize = () => this.resize();
     window.addEventListener('resize', this.onResize);
     this.hint.textContent = this.race.followTrails
-      ? '↑ åk  ·  mellanslag bromsa  ·  tryck ← → välj väg  ·  håll ← → gena  ·  ↓ vänd  ·  K läs kartan'
-      : '↑ åk  ·  ← → styr  ·  mellanslag bromsa  ·  ↓ vänd  ·  K läs kartan  ·  T följ spåren';
+      ? '↑ åk  ·  mellanslag bromsa  ·  tryck ← → välj väg  ·  håll ← → gena  ·  ↓ vänd  ·  K läs kartan  ·  P dölj dig'
+      : '↑ åk  ·  ← → styr  ·  mellanslag + ← → sladd  ·  ↓ vänd  ·  K läs kartan  ·  P dölj dig  ·  T följ spåren';
     this.hintUntil = performance.now() + 8000;
     this.warmUp();
     this.ready = true;
@@ -280,7 +280,8 @@ export class FirstPersonView {
     // Looking a little down, more so downhill, as a skier looks at the way ahead.
     const ahead = this.world.skierGround(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
     const slope = Math.atan2(ahead - ground, 8);
-    this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25);
+    // (Leaning into a turn, more in a skid.)
+    this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25 - (race.lean ?? 0) * 0.12);
     this.camera.updateMatrixWorld();
     const drawn = this.world.updateDetail?.(this.camera.position, this.place.sky.fogFar, this.camera);
     if (drawn && this.meter) {

@@ -24,7 +24,7 @@ import { SpeedEffects } from './effects.js';
 import { TrailAssist } from './trailAssist.js';
 import { showHelp } from './help.js';
 import { TrailBots, BOT_RULES, crashSecondsAt } from './trailBots.js';
-import { readPads, Button } from './gamepads.js';
+import { readPads, Button, axis, trigger } from './gamepads.js';
 
 export const SkiingMode = {
   FREE: { key: 'FREE', short: 'Fri åkning', description: 'gena där du vill', speedFactor: 1.0 },
@@ -68,6 +68,8 @@ const START_TRAIL_DISTANCE = 60;
 const OFF_TRAIL_MARGIN = 2;
 const TURN_PIXELS = 4;
 const NORMAL_EFFORT = 50;
+/** In 3D one starts at this effort: some 2.1 times real time (see tempo). */
+const FIRST_PERSON_EFFORT = 55;
 const EFFORT_STEP = 10;
 /** The touch stick: how far the knob can go from the middle, as a share of the ring's width. */
 const STICK_REACH = 0.36;
@@ -92,6 +94,28 @@ const FP_JOIN_ANGLE = 50 * Math.PI / 180;
  */
 const PLOUGH_METERS_PER_SECOND2 = 3.5;
 const GRAVITY = 9.81;
+/**
+ * In 3D, not skiing on (↑ let go): one glides on, slowed by the snow (friction, on a trail and in loose snow off
+ * them) and the air, and sped up or slowed by the slope: on a trail on the flat some 50 m from 25 km/h, uphill
+ * one stops soon, downhill one goes on faster (at most GLIDE_MOST_KMH). Standing still one stays (on a slope
+ * gentler than GLIDE_START_GRADE).
+ */
+const GLIDE_FRICTION_TRAIL = 0.045;
+const GLIDE_FRICTION_SNOW = 0.16;
+const AIR_DRAG = 0.0035;
+const GLIDE_MOST_KMH = 55;
+const GLIDE_START_GRADE = 9;
+/**
+ * In 3D, a skid (braking while turning, as a slalom skier): the skis turn fast (SKID_TURN_RATE, rad/s) while the
+ * skier slides on the way they went (catching up with the skis' way over SKID_GRIP_SECONDS), the snow scrubbing
+ * off speed the more the skis are across (SKID_SCRUB, m/s² fully across). Without a skid the skis grip
+ * (GRIP_SECONDS). Not slower than SKID_LEAST_KMH: then braking is a plough.
+ */
+const SKID_TURN_RATE = 2.6;
+const SKID_GRIP_SECONDS = 0.5;
+const SKID_SCRUB = 7;
+const GRIP_SECONDS = 0.08;
+const SKID_LEAST_KMH = 6;
 /**
  * In 3D: whether ↑ follows the trails by itself (true), or one steers all the way (false). T switches it while
  * skiing; this is how a 3D race begins.
@@ -672,6 +696,7 @@ class Race {
         case 'ArrowDown': case 'KeyS': this.directionPressed(0, 1); break;
         case 'KeyR': if (!this.managed) this.startOver(); break;
         case 'KeyT': this.switchFollowTrails(); break;
+        case 'KeyP': this.switchShowMe(); break;
         case 'KeyF': if (this.fullscreenButton && canFullscreen()) toggleFullscreen(); break;
         case 'Escape':
           if (this.menuItems) this.toggleCornerMenu();
@@ -918,7 +943,7 @@ class Race {
     this.keyboardErg = new KeyboardErg();
     this.ergReading = NO_READING;
     this.ergAverage.clear();
-    this.effort = NORMAL_EFFORT;
+    this.effort = this.firstPerson && !this.managed && !this.fair ? FIRST_PERSON_EFFORT : NORMAL_EFFORT;
     this.clickTarget = null;
     this.going = false;
     this.started = false;
@@ -1242,19 +1267,34 @@ class Race {
       canJoin: true, waiting: false };
     let steer = this.held('ArrowRight', 'KeyD') - this.held('ArrowLeft', 'KeyA');
     let go = this.held('ArrowUp', 'KeyW') > 0;
-    // Space: brake in a snowplough (instead of going).
-    const braking = this.held('Space') > 0;
-    this.braking = braking;
+    // Space: brake in a snowplough (instead of going); turning too, a skid.
+    let braking = this.held('Space') > 0;
     let share = 1;
+    // Turning, steering out and looking go by real time, not by the race's tempo (4× and more).
+    const real = seconds / this.tempo();
+    // How hard one turns, from -1 to 1 (a stick: part way).
+    let turning = steer;
     const stickLength = this.stick ? Math.hypot(this.stick.x, this.stick.y) : 0;
     if (steer === 0 && !go && stickLength > STICK_DEAD_ZONE) {
       steer = Math.abs(this.stick.x) > STICK_DEAD_ZONE ? Math.sign(this.stick.x) : 0;
+      turning = steer;
       go = this.stick.y < -STICK_DEAD_ZONE;
       share = Math.min(1, Math.max(0.3, -this.stick.y));
     }
-    // Turning, steering out and looking go by real time, not by the race's tempo (4× and more).
-    const real = seconds / this.tempo();
-    const back = this.held('ArrowDown', 'KeyS') > 0 || (this.stick?.y ?? 0) > 0.6;
+    const pad = this.padInFirstPerson(real);
+    if (pad) {
+      if (steer === 0 && pad.turning !== 0) {
+        turning = pad.turning;
+        steer = Math.abs(pad.turning) > 0.45 ? Math.sign(pad.turning) : 0;
+      }
+      if (!go && pad.gas > 0) {
+        go = true;
+        share = Math.max(0.3, pad.gas);
+      }
+      braking ||= pad.brake;
+    }
+    this.braking = braking;
+    const back = this.held('ArrowDown', 'KeyS') > 0 || (this.stick?.y ?? 0) > 0.6 || !!pad?.back;
     // ↓ / S turns round only standing still (one turns round in motion by steering, with ← →).
     const standing = this.skier.speedKmh < 0.5;
     const backPressed = back && !this.backHeld && standing;
@@ -1288,7 +1328,8 @@ class Race {
         this.follower.plan(steer < 0 ? Turn.LEFT : Turn.RIGHT);
         this.showMessage(steer < 0 ? 'Vänster i nästa korsning' : 'Höger i nästa korsning', 1.2);
       }
-      const drifting = steer !== 0 && fp.heldFor > FP_HOLD_SECONDS && !fp.waiting;
+      // (Braking and turning: out at once, into a skid.)
+      const drifting = steer !== 0 && (fp.heldFor > FP_HOLD_SECONDS || braking) && !fp.waiting;
       if (drifting) {
         // Held: out across the trail, and the eyes turn that way a little.
         if (this.follower.planned !== Turn.NONE) this.follower.plan(Turn.NONE);
@@ -1313,7 +1354,11 @@ class Race {
         const ground = type === TrailType.NONE ? TrailType.NARROW : type;
         const grade = this.gradeAt(at, Math.sin(this.trailHeading), -Math.cos(this.trailHeading));
         const target = go && this.started && !this.finished ? this.speed(ground, grade) * factor : 0;
-        const pixels = braking ? this.plough(seconds, grade) : this.skier.changeSpeed(target, seconds, m);
+        const pixels = this.started && !this.finished ? this.glideOrGo(seconds, grade, true, braking, target)
+          : this.skier.changeSpeed(0, seconds, m);
+        this.lean = (this.lean ?? 0) * Math.exp(-real / 0.2);
+        // (The way one goes: along the trail, for a skid out of it.)
+        fp.move = this.trailHeading;
         const step = this.follower.advance(pixels);
         if (step === null || step.stop === Stop.TRAIL_ENDS) {
           // The trail ends: on from here, freely.
@@ -1354,23 +1399,33 @@ class Race {
       this.lookHeading += step;
       this.turnRoundLeft -= step;
     }
-    fp.rate += (steer * FP_TURN_RATE - fp.rate) * (1 - Math.exp(-real / FP_TURN_EASE));
+    // A skid: braking while turning, fast enough. The skis turn faster, and the skier slides on.
+    const skidding = braking && turning !== 0 && this.skier.speedKmh > SKID_LEAST_KMH;
+    const rateGoal = turning * (skidding ? SKID_TURN_RATE : FP_TURN_RATE);
+    fp.rate += (rateGoal - fp.rate) * (1 - Math.exp(-real / (skidding ? 0.1 : FP_TURN_EASE)));
     this.lookHeading += fp.rate * real;
     this.lookHeading = Math.atan2(Math.sin(this.lookHeading), Math.cos(this.lookHeading));
-    const dirX = go ? Math.sin(this.lookHeading) : 0;
-    const dirY = go ? -Math.cos(this.lookHeading) : 0;
+    // The way the skier goes follows the skis' way: at once when they grip, slowly in a skid.
+    if (fp.move == null || this.skier.speedKmh < 0.5) fp.move = this.lookHeading;
+    fp.move += angleBetween(fp.move, this.lookHeading)
+      * (1 - Math.exp(-real / (skidding ? SKID_GRIP_SECONDS : GRIP_SECONDS)));
+    fp.move = Math.atan2(Math.sin(fp.move), Math.cos(fp.move));
+    const across = Math.abs(Math.sin(angleBetween(fp.move, this.lookHeading)));
+    // Leaning into the turn (the 3D view tilts with it): more in a skid, the more the skis are across.
+    const leanGoal = skidding ? Math.sign(turning) * Math.min(1, 0.4 + across * 1.5) : fp.rate / FP_TURN_RATE * 0.3;
+    this.lean = (this.lean ?? 0) + (leanGoal - (this.lean ?? 0)) * (1 - Math.exp(-real / 0.15));
+    const dirX = Math.sin(fp.move);
+    const dirY = -Math.cos(fp.move);
     const grade = this.gradeAt(at, dirX, dirY);
     if (this.started && !this.finished) {
-      if (braking) {
-        const along = this.gradeAt(at, Math.sin(this.lookHeading), -Math.cos(this.lookHeading));
-        const pixels = this.plough(seconds, along);
-        this.skier.heading = this.lookHeading;
-        this.skier.x = Math.max(0, Math.min(this.course.width - 1, this.skier.x + Math.sin(this.lookHeading) * pixels));
-        this.skier.y = Math.max(0, Math.min(this.course.height - 1, this.skier.y - Math.cos(this.lookHeading) * pixels));
-        this.skier.passTime(seconds);
-      } else {
-        this.skier.advance(dirX, dirY, this.speed(trail, grade) * factor, seconds, m, this.course.width, this.course.height);
-      }
+      const onTrail = trail !== TrailType.NONE && trail?.key !== 'none';
+      const target = go ? this.speed(trail, grade) * factor : 0;
+      const pixels = this.glideOrGo(seconds, grade, onTrail, braking && !skidding, target,
+        skidding ? 1 + SKID_SCRUB * across : 0);
+      this.skier.heading = fp.move;
+      this.skier.x = Math.max(0, Math.min(this.course.width - 1, this.skier.x + dirX * pixels));
+      this.skier.y = Math.max(0, Math.min(this.course.height - 1, this.skier.y + dirY * pixels));
+      this.skier.passTime(seconds);
       this.keepOutOfWater(at);
     }
     return grade;
@@ -1398,14 +1453,69 @@ class Race {
    * skied). Returns how far the skier goes, in map pixels.
    */
   plough(seconds, grade) {
-    const slope = Number.isFinite(grade) ? grade / 100 : 0;
-    const decel = Math.max(0, PLOUGH_METERS_PER_SECOND2 + GRAVITY * Math.sin(Math.atan(slope)));
-    // As letting go (the same slowing down), and the plough on top.
-    this.skier.changeSpeed(0, seconds, this.course.metersPerPixel);
+    return this.glideOrGo(seconds, grade, true, true, 0);
+  }
+
+  /**
+   * In 3D, the speed for a moment: skiing on (target km/h, more than now) speeds up to it as before; else one
+   * glides (see GLIDE_FRICTION_TRAIL), with a plough (braking) or a skid's scrubbing (extra, m/s²) on top.
+   * grade in percent along the way, up positive. Returns how far the skier goes, in map pixels.
+   */
+  glideOrGo(seconds, grade, onTrail, braking, target, extra = 0) {
+    const m = this.course.metersPerPixel;
+    if (!braking && extra === 0 && target > this.skier.speedKmh) return this.skier.changeSpeed(target, seconds, m);
+    const slope = Math.atan(Number.isFinite(grade) ? grade / 100 : 0);
     let v = this.skier.speedKmh / 3.6;
-    v = Math.max(0, v - decel * seconds);
+    const friction = (onTrail ? GLIDE_FRICTION_TRAIL : GLIDE_FRICTION_SNOW) * GRAVITY * Math.cos(slope);
+    const pull = -GRAVITY * Math.sin(slope);
+    if (v < 0.1 && (braking || pull < GRAVITY * Math.sin(Math.atan(GLIDE_START_GRADE / 100)))) {
+      this.skier.speedKmh = 0;
+      return 0;
+    }
+    const slowing = friction + AIR_DRAG * v * v + extra + (braking ? PLOUGH_METERS_PER_SECOND2 : 0);
+    v = Math.min(GLIDE_MOST_KMH / 3.6, Math.max(0, v + (pull - slowing) * seconds));
+    if (braking && v < 0.15) v = 0;
     this.skier.speedKmh = v * 3.6;
-    return v * seconds / this.course.metersPerPixel;
+    return v * seconds / m;
+  }
+
+  /** P (or ↓ on a controller's D-pad in 3D): one's own arrow on the map shown or hidden. */
+  switchShowMe() {
+    this.hideMe = !this.hideMe;
+    this.showMessage(this.hideMe ? 'Du syns inte på kartan (P visar dig igen)' : 'Du syns på kartan igen', 1.8);
+  }
+
+  /**
+   * In 3D (on one's own), an Xbox controller (any connected): left stick steers (and forward goes), RT goes, LT
+   * brakes (with the stick to a side: a skid), A goes too, B turns round, X lifts the map to read, Y follows
+   * the trails or not, D-pad ↓ hides oneself on the map, LB/RB zoom the map, ⧉ starts over, ☰ the menu. Returns what it gives this moment, or null.
+   */
+  padInFirstPerson(realSeconds) {
+    const p = readPads()[0];
+    const last = this.padLast;
+    this.padLast = p ?? null;
+    if (!p) return null;
+    if (!last || last.index !== p.index) {
+      this.showMessage(`🎮 ${p.name}: vänster spak styr · RT åk · LT broms (spaken åt sidan: sladd) · B vänd · `
+        + 'X läs kartan · Y följ spåren · ↓ på styrkorset dölj dig på kartan · LB/RB zoom', 5);
+      return null;
+    }
+    const pressed = (b) => p.pressed.has(b) && !last.pressed.has(b);
+    if (pressed(Button.X) && this.view3d) this.view3d.lifted = !this.view3d.lifted;
+    if (pressed(Button.Y)) this.switchFollowTrails();
+    if (pressed(Button.DPAD_DOWN)) this.switchShowMe();
+    if (pressed(Button.VIEW) && !this.managed) this.startOver();
+    if (pressed(Button.MENU)) {
+      if (this.menuItems) this.toggleCornerMenu();
+      else if (!this.managed) this.back();
+    }
+    this.zoomWithPad(p, realSeconds);
+    const dpad = (p.pressed.has(Button.DPAD_RIGHT) ? 1 : 0) - (p.pressed.has(Button.DPAD_LEFT) ? 1 : 0);
+    const x = axis(p.leftX) || dpad;
+    const y = axis(p.leftY);
+    const gas = Math.max(trigger(p.rightTrigger), p.pressed.has(Button.A) || p.pressed.has(Button.DPAD_UP) ? 1 : 0,
+      y < -0.3 ? Math.min(1, -y) : 0);
+    return { turning: x, gas, brake: trigger(p.leftTrigger) > 0.2, back: p.pressed.has(Button.B) };
   }
 
   /** In 3D, off the trails: onto a trail when right by one and going about its way (not across it). */
@@ -1602,9 +1712,9 @@ class Race {
           'Spaken framåt = åk, åt sidan = sväng  ·  kartan sitter i kartstället']
         : this.followTrails
           ? ['3D: ↑ åk (spåret följs av sig själv)  ·  tryck ← → välj väg i korsningen  ·  håll ← → gena  ·  ↓ vänd',
-            '↑ / W åk  ·  mellanslag bromsa (plog)  ·  tryck ← → väg i nästa korsning  ·  håll ← → ut ur spåret och styr  ·  ↓ / S vänd  ·  K läs kartan (halv fart)  ·  T följ spåren av  ·  Q / E kraft och tempo  ·  R börja om']
+            '↑ / W åk  ·  mellanslag bromsa (med ← → sladd)  ·  tryck ← → väg i nästa korsning  ·  håll ← → ut ur spåret och styr  ·  ↓ / S vänd  ·  K läs kartan (halv fart)  ·  P dölj dig på kartan  ·  T följ spåren av  ·  Q / E kraft och tempo  ·  R börja om']
           : ['3D: ↑ åk  ·  ← → styr  ·  ↓ vänd  ·  mellanslag bromsa  ·  ta kontrollerna i ordning',
-            '↑ / W åk  ·  ← → / A D styr  ·  mellanslag bromsa (plog)  ·  ↓ / S vänd  ·  K läs kartan (halv fart)  ·  T följ spåren på  ·  Q / E kraft och tempo  ·  R börja om'];
+            '↑ / W åk  ·  ← → / A D styr  ·  mellanslag bromsa (med ← → sladd)  ·  ↓ / S vänd  ·  K läs kartan (halv fart)  ·  P dölj dig på kartan  ·  T följ spåren på  ·  Q / E kraft och tempo  ·  R börja om'];
     } else {
       this.help = touch
         ? ['Styr med spaken nere till vänster  ·  ta kontrollerna i ordning',
@@ -1698,10 +1808,13 @@ class Race {
     if (part) this.drawNumbers(g, part.from + 1, part.to);
     else if (this.layout.joinedLegs.size > 0) this.drawNumbers(g);
     this.drawOthers(g);
-    this.drawTail(g);
+    // (P hides one's own arrow and way so far: reading the map as in a real race.)
+    if (!this.hideMe) this.drawTail(g);
     if (this.clickTarget) this.drawMoveTarget(g, this.mapToScreen(this.clickTarget));
-    this.drawArrow(g, this.mapToScreen(this.skier.position), (this.shownHeading ?? this.skier.heading) - this.cameraTurn,
-      this.color);
+    if (!this.hideMe) {
+      this.drawArrow(g, this.mapToScreen(this.skier.position), (this.shownHeading ?? this.skier.heading) - this.cameraTurn,
+        this.color);
+    }
     g.restore();
     this.drawPanels();
   }
