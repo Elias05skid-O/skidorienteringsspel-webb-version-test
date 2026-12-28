@@ -833,33 +833,36 @@ function repeatingTexture(canvas) {
  * The cross-sections of the trails: [meters to the side, meters up, u of the texture]. A wide trail is a ploughed
  * road with banks of snow at its sides; a narrow trail a soft track a little sunk in the snow.
  */
+// Each point across a trail: [meters from the middle, height (m, from the snow's surface), u (across the
+// texture), shade (light: the lips catch it, the floor's corners at the walls' feet are darker)]. The trails lie
+// down in the snow, their floor below its surface, with a clear edge each side.
 const WIDE_SECTION = [
-  [-WIDE_METERS / 2 - 1.5, 0.05, 0], [-WIDE_METERS / 2 - 0.7, 0.45, 0.06], [-WIDE_METERS / 2 - 0.15, 0.14, 0.15],
-  [-WIDE_METERS / 2, 0.04, 0.2], [-WIDE_METERS / 4, 0.06, 0.35], [0, 0.07, 0.5], [WIDE_METERS / 4, 0.06, 0.65],
-  [WIDE_METERS / 2, 0.04, 0.8], [WIDE_METERS / 2 + 0.15, 0.14, 0.85], [WIDE_METERS / 2 + 0.7, 0.45, 0.94],
-  [WIDE_METERS / 2 + 1.5, 0.05, 1],
+  [-WIDE_METERS / 2 - 1.5, 0.05, 0, 1], [-WIDE_METERS / 2 - 0.7, 0.45, 0.06, 1.06], [-WIDE_METERS / 2 - 0.15, 0.05, 0.15, 0.82],
+  [-WIDE_METERS / 2, -0.1, 0.2, 0.78], [-WIDE_METERS / 4, -0.09, 0.35, 0.97], [0, -0.08, 0.5, 1], [WIDE_METERS / 4, -0.09, 0.65, 0.97],
+  [WIDE_METERS / 2, -0.1, 0.8, 0.78], [WIDE_METERS / 2 + 0.15, 0.05, 0.85, 0.82], [WIDE_METERS / 2 + 0.7, 0.45, 0.94, 1.06],
+  [WIDE_METERS / 2 + 1.5, 0.05, 1, 1],
 ];
 // A narrow trail lies down in the snow: its floor low, a clear edge each side where the snow stands up (a lip
 // pushed up by the groomer), then down onto the snow round it.
 const NARROW_SECTION = [
-  [-NARROW_METERS / 2 - 0.55, 0.05, 0], [-NARROW_METERS / 2 - 0.25, 0.24, 0.1], [-NARROW_METERS / 2 - 0.05, 0.16, 0.18],
-  [-NARROW_METERS / 2 + 0.05, 0.03, 0.22], [-NARROW_METERS / 4, 0.02, 0.35], [0, 0.03, 0.5], [NARROW_METERS / 4, 0.02, 0.65],
-  [NARROW_METERS / 2 - 0.05, 0.03, 0.78], [NARROW_METERS / 2 + 0.05, 0.16, 0.82], [NARROW_METERS / 2 + 0.25, 0.24, 0.9],
-  [NARROW_METERS / 2 + 0.55, 0.05, 1],
+  [-NARROW_METERS / 2 - 0.6, 0.05, 0, 1], [-NARROW_METERS / 2 - 0.28, 0.27, 0.1, 1.07], [-NARROW_METERS / 2 - 0.06, 0.1, 0.18, 0.84],
+  [-NARROW_METERS / 2 + 0.06, -0.12, 0.22, 0.74], [-NARROW_METERS / 4, -0.13, 0.35, 0.95], [0, -0.12, 0.5, 1],
+  [NARROW_METERS / 4, -0.13, 0.65, 0.95], [NARROW_METERS / 2 - 0.06, -0.12, 0.78, 0.74], [NARROW_METERS / 2 + 0.06, 0.1, 0.82, 0.84],
+  [NARROW_METERS / 2 + 0.28, 0.27, 0.9, 1.07], [NARROW_METERS / 2 + 0.6, 0.05, 1, 1],
 ];
 /** The banks of a wide trail come down to nothing this near (m) a junction or an end, so one can get through. */
 const BANK_FADE_METERS = 9;
 /** A snowmobile track: about as wide as the machine, soft at the edges. */
 const SCOOTER_METERS = 2.4;
 const SCOOTER_SECTION = [
-  [-SCOOTER_METERS / 2 - 0.5, 0.05, 0], [-SCOOTER_METERS / 2 - 0.15, 0.22, 0.1], [-SCOOTER_METERS / 2 + 0.05, 0.05, 0.16],
-  [-SCOOTER_METERS / 4, 0.04, 0.32], [0, 0.05, 0.5], [SCOOTER_METERS / 4, 0.04, 0.68], [SCOOTER_METERS / 2 - 0.05, 0.05, 0.84],
-  [SCOOTER_METERS / 2 + 0.15, 0.22, 0.9], [SCOOTER_METERS / 2 + 0.5, 0.05, 1],
+  [-SCOOTER_METERS / 2 - 0.55, 0.05, 0, 1], [-SCOOTER_METERS / 2 - 0.2, 0.24, 0.1, 1.06], [-SCOOTER_METERS / 2 + 0.05, -0.08, 0.16, 0.76],
+  [-SCOOTER_METERS / 4, -0.1, 0.32, 0.96], [0, -0.09, 0.5, 1], [SCOOTER_METERS / 4, -0.1, 0.68, 0.96],
+  [SCOOTER_METERS / 2 - 0.05, -0.08, 0.84, 0.76], [SCOOTER_METERS / 2 + 0.2, 0.24, 0.9, 1.06], [SCOOTER_METERS / 2 + 0.55, 0.05, 1, 1],
 ];
 
 /** The trails: along the trail network's edges, wide or narrow as the map has them, each with its cross-section. */
 function trailMeshes(course, heightAt, m, keep, kinds) {
-  const part = () => ({ positions: [], uvs: [], index: [] });
+  const part = () => ({ positions: [], uvs: [], shades: [], index: [] });
   const parts = { wide: part(), narrow: part(), scooter: part() };
   course.graph.edges.forEach((edge, number) => {
     if (edge.points.length < 2) return;
@@ -882,15 +885,16 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
       const fromEnd = Math.min(along, total - along);
       // Smooth and even; a wide trail's banks shrink near the ends.
       const bank = wide ? Math.max(0, Math.min(1, fromEnd / BANK_FADE_METERS - 0.25)) : 1;
-      for (const [side, up, u] of section) {
+      for (const [side, up, u, shade] of section) {
         const isBank = wide && Math.abs(side) > WIDE_METERS / 2 + 0.1;
         const meters = side;
         const x = pts[k].x + nx * meters / m;
         const y = pts[k].y + ny * meters / m;
         let lift = up;
-        if (isBank) lift = 0.04 + (up - 0.04) * bank;
+        if (isBank) lift = 0.05 + (up - 0.05) * bank;
         out.positions.push(x * m, heightAt(x, y) + lift, y * m);
         out.uvs.push(u, along / (wide ? 6 : 3));
+        out.shades.push(isBank ? 1 + (shade - 1) * bank : shade);
       }
       if (k > 0) {
         const n = section.length;
@@ -909,6 +913,7 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
     const geometry = keep(new THREE.BufferGeometry());
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(out.positions, 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(out.uvs, 2));
+    geometry.setAttribute('shade', new THREE.Float32BufferAttribute(out.shades, 1));
     geometry.setIndex(out.index);
     geometry.computeVertexNormals();
     const texture = kind === 'wide' ? wideTexture() : kind === 'scooter' ? scooterTexture() : narrowTexture();
@@ -916,9 +921,30 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
       // Where trails meet, the wider one is drawn over the narrower one.
       polygonOffset: true, polygonOffsetFactor: offsets[kind], polygonOffsetUnits: offsets[kind],
       side: THREE.DoubleSide }));
+    sunkInSnow(material);
     group.add(new THREE.Mesh(geometry, material));
   }
   return group;
+}
+
+/**
+ * A trail lies down in the snow: its floor is below the snow's surface round it (the ground's grid is too coarse
+ * to carve the trail into it). So it is not hidden by that snow, each point of the trail is drawn as if a little
+ * nearer the eye (along the line from the eye: on the screen it stays just where it is), so it wins over the
+ * snow within some 0.45 m above it, but not over a hill in front of it. And the shade across it (the lips light,
+ * the feet of its walls darker) makes the depth show whatever way the sun falls.
+ */
+function sunkInSnow(material) {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'attribute float shade;\nvarying float vShade;\n' + shader.vertexShader
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vShade = shade;
+        mvPosition.xyz += normalize(-mvPosition.xyz) * min(0.45, -mvPosition.z * 0.5);
+        gl_Position = projectionMatrix * mvPosition;`);
+    shader.fragmentShader = 'varying float vShade;\n' + shader.fragmentShader
+      .replace('#include <map_fragment>', '#include <map_fragment>\n  diffuseColor.rgb *= vShade;');
+  };
+  material.customProgramCacheKey = () => 'sunk-in-snow';
 }
 
 /** In 3D the skier is on a trail this far (m) out past its side as drawn, a little room each side. */
