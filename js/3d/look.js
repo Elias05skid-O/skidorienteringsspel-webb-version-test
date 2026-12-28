@@ -1,8 +1,7 @@
 // How the 3D world looks, beyond its shapes: the sky (the light scattered in the air, the sun, clouds with depth),
 // the haze towards the sun, trees moving in the wind, glints in the snow, snow powder from the skis, and the
-// picture's last touch (colour grading, and motion blur at speed). Each is made to cost little: the clouds are a
-// few steps through a layer in the sky's own shader, the grading is done as the world is drawn, and the blur is
-// one pass over the picture, only while one moves fast or turns.
+// picture's colour grading. Each is made to cost little: the clouds are a picture made once, and the grading is
+// done as the world is drawn.
 import * as THREE from '../vendor/three.min.js';
 
 /** Seconds since the world was made: the wind and the clouds move with it. */
@@ -296,7 +295,7 @@ export class SnowPowder {
 /**
  * Colour grading, in linear light (GLSL): a soft shoulder for the brightest snow, a little more colour, cool
  * shadows and warm light, a touch more contrast. The world is drawn through it (three's custom tone mapping), so
- * it costs nothing more; the motion blur pass uses it too.
+ * it costs nothing more.
  */
 const GRADE = `
   vec3 gradeColor(vec3 c) {
@@ -320,82 +319,4 @@ export function gradeColours(renderer) {
     GRADE + '\nvec3 CustomToneMapping( vec3 color ) { return gradeColor( color * toneMappingExposure ); }');
   renderer.toneMapping = THREE.CustomToneMapping;
   renderer.toneMappingExposure = 1.04;
-}
-
-/**
- * Motion blur: when the view turns or rushes ahead, the world is drawn into a picture first and blurred on the
- * screen along the way things move (more at the sides, out from the middle, at speed). Standing still and going
- * slowly it costs nothing: the world goes straight to the screen.
- */
-export class FinishPass {
-  constructor(renderer) {
-    this.renderer = renderer;
-    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
-    this.material = new THREE.ShaderMaterial({
-      depthTest: false,
-      depthWrite: false,
-      toneMapped: false,
-      uniforms: {
-        picture: { value: this.target.texture },
-        turn: { value: new THREE.Vector2() },
-        rush: { value: 0 },
-        exposure: { value: 1 },
-      },
-      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: `uniform sampler2D picture; uniform vec2 turn; uniform float rush; uniform float exposure; varying vec2 vUv;
-        ${GRADE}
-        vec3 toScreen(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
-        void main() {
-          vec2 out_ = vUv - 0.5;
-          vec2 step_ = turn + out_ * rush * (0.3 + dot(out_, out_) * 3.0);
-          vec3 c = vec3(0.0);
-          for (int k = 0; k < 6; k++) c += texture2D(picture, vUv + step_ * (float(k) / 5.0 - 0.5)).rgb;
-          gl_FragColor = vec4(toScreen(clamp(gradeColor(c / 6.0 * exposure), 0.0, 1.0)), 1.0);
-        }`,
-    });
-    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
-    this.quad.frustumCulled = false;
-    this.scene = new THREE.Scene();
-    this.scene.add(this.quad);
-    this.camera = new THREE.Camera();
-    this.on = false;
-  }
-
-  setSize(width, height) {
-    const ratio = this.renderer.getPixelRatio();
-    this.target.setSize(Math.round(width * ratio), Math.round(height * ratio));
-  }
-
-  /** How much to blur: the view's turn (radians this frame, across and up) and the speed (m/s). */
-  blur(turnX, turnY, speed) {
-    const t = this.material.uniforms.turn.value;
-    t.set(Math.max(-0.03, Math.min(0.03, turnX * 0.35)), Math.max(-0.02, Math.min(0.02, turnY * 0.35)));
-    const rush = Math.min(0.05, Math.max(0, speed - 4) * 0.003);
-    this.material.uniforms.rush.value = rush;
-    // Blurred only when one would see it (a few pixels of blur or more).
-    this.on = Math.abs(t.x) + Math.abs(t.y) > 0.002 || rush > 0.004;
-  }
-
-  /** Draws the scene: blurred through the pass's picture, or straight to the screen. */
-  render(scene, camera) {
-    const r = this.renderer;
-    if (!this.on) {
-      r.clear();
-      r.render(scene, camera);
-      return;
-    }
-    this.material.uniforms.exposure.value = r.toneMappingExposure;
-    r.setRenderTarget(this.target);
-    r.clear();
-    r.render(scene, camera);
-    r.setRenderTarget(null);
-    r.clear();
-    r.render(this.scene, this.camera);
-  }
-
-  dispose() {
-    this.target.dispose();
-    this.material.dispose();
-    this.quad.geometry.dispose();
-  }
 }

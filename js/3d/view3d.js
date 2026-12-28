@@ -8,7 +8,7 @@ import { IS_TEST } from '../site.js';
 import { placeOf } from './places.js';
 import { SkierRig } from './skier3d.js';
 import { Snowfall, thumbCompass, RaceSounds, startPlace, finishCrowd, SkiTracks } from './extras.js';
-import { clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder, FinishPass } from './look.js';
+import { clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder } from './look.js';
 
 /** The eyes are this high (m) above the snow. */
 const EYE_HEIGHT = 1.7;
@@ -87,7 +87,6 @@ export class FirstPersonView {
     this.scene.add(sun);
     this.dome = skyDome(sky, sky.fogFar + 40);
     this.scene.add(this.dome);
-    this.finish = new FinishPass(this.renderer);
 
     this.world = buildWorld(this.course, this.place);
     this.scene.add(this.world.group);
@@ -183,7 +182,6 @@ export class FirstPersonView {
     this.rigCamera.aspect = this.camera.aspect;
     this.rigCamera.fov = this.camera.fov;
     this.rigCamera.updateProjectionMatrix();
-    this.finish.setSize(w, h);
   }
 
   /**
@@ -260,13 +258,6 @@ export class FirstPersonView {
         + (drawn.full ? ` · taket nått, ${drawn.hidden} skogsbitar längst bort dolda` : '');
       this.meter.classList.toggle('full', drawn.full);
     }
-    // Motion blur: from how much the view turned this frame, and the speed.
-    const pitch = this.camera.rotation.x;
-    if (this.lastLook) {
-      const yaw = Math.atan2(Math.sin(heading - this.lastLook.yaw), Math.cos(heading - this.lastLook.yaw));
-      this.finish.blur(-yaw, pitch - this.lastLook.pitch, (race.skier.speedKmh || 0) / 3.6);
-    }
-    this.lastLook = { yaw: heading, pitch };
     this.powder.update(realSeconds, { speedKmh: race.skier.speedKmh || 0, braking: !!race.braking });
 
     this.dome.position.copy(this.camera.position);
@@ -303,7 +294,8 @@ export class FirstPersonView {
       this.hint.classList.add('faded');
       this.hintUntil = 0;
     }
-    this.finish.render(this.scene, this.camera);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.camera);
     this.renderer.clearDepth();
     this.renderer.render(this.rigScene, this.rigCamera);
   }
@@ -338,7 +330,6 @@ export class FirstPersonView {
     this.world?.dispose();
     this.rig?.dispose();
     this.powder?.dispose();
-    this.finish?.dispose();
     this.wire?.dispose();
     if (this.dome) { this.dome.material.uniforms.clouds.value.dispose(); this.dome.material.dispose(); this.dome.geometry.dispose(); }
     this.holderTexture?.dispose();
