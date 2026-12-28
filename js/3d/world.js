@@ -19,8 +19,8 @@ const LAKE_INNER = 6;
 /** The width (m) of the trails: wide and narrow. */
 const WIDE_METERS = 5;
 const NARROW_METERS = 1.3;
-/** Trees keep this far (m) from a trail's side (out past its banks). */
-const TREE_TRAIL_ROOM = 1;
+/** Trees keep this far (m) from where one skis fast on a trail, with their branches too. */
+const TREE_TRAIL_ROOM = 0.3;
 /** On maps larger than this (m²) the forest is thinned. The forest is made only where one can see it (see forest), so all maps so far have it as dense as their ground says. */
 const FULL_FOREST_AREA = 40e6;
 /** The trees are in squares of this size (m), so those out of sight are not drawn. */
@@ -841,6 +841,11 @@ function smoothOnce(points, reach) {
   });
 }
 
+/** How far a tree's branches reach out from its trunk, as a share of its height (treeGeometry, drawn 0.9 wide). */
+function crownShare(kind) {
+  return (kind === 'pine' ? 0.11 : 0.24) * 0.9 + 0.02;
+}
+
 /** The trees' colours, as in photos of a winter forest (sRGB, made linear for the vertex colours). */
 const SPRUCE_NEEDLES = linear([0.12, 0.24, 0.13]);
 const PINE_NEEDLES = linear([0.2, 0.32, 0.15]);
@@ -913,27 +918,48 @@ function mergeGeometries(list) {
  * lakes, open land or roads, in squares (CHUNK_METERS) so those out of sight are skipped.
  */
 function forest(course, ground, cleared, heightAt, m, width, height, profile, keep, trailKinds) {
-  // No trees on a trail as the 3D world draws it (its width and banks) and a little room beside it: the forest
-  // goes right up to the trails, as it does, and fills the land between them.
-  const nearTrail = new Uint8Array(width * height);
+  // Nothing stands on a trail: for each place, how far it is (in tenths of a meter, at most 25.5 m) out from where
+  // one skis fast on the nearest trail (its width as drawn, the room the race gives beside it, a wide trail's
+  // banks), and 0 on the trails of the map's own trail picture and on the groomed areas. A tree, stump or tuft
+  // stands only where this is more than its own reach (a big spruce's lowest branches reach out some 3.5 m), so
+  // nothing reaches in over a trail; the forest goes right up to the trails, and fills the land between them.
+  const clearOf = new Uint8Array(width * height).fill(255);
   const t = course.trailTypes;
+  for (let i = 0; i < t.length; i++) if (t[i]) clearOf[i] = 0;
+  const reachMost = 4.5;
   course.graph.edges.forEach((edge, number) => {
     const kind = trailKinds[number];
-    const meters = kind === 'wide' ? WIDE_METERS / 2 + 1.5 : kind === 'scooter' ? SCOOTER_METERS / 2 + 0.4 : NARROW_METERS / 2 + 0.35;
-    const room = (meters + TREE_TRAIL_ROOM) / m;
-    const r = Math.ceil(room);
-    for (const p of edge.points) {
-      const px = Math.round(p.x);
-      const py = Math.round(p.y);
-      for (let dy = -r; dy <= r; dy++) {
-        for (let dx = -r; dx <= r; dx++) {
-          const nx = px + dx;
-          const ny = py + dy;
-          if (nx >= 0 && ny >= 0 && nx < width && ny < height && dx * dx + dy * dy <= room * room) nearTrail[ny * width + nx] = 1;
+    const zone = (kind === 'wide' ? WIDE_METERS / 2 + 1.2 : kind === 'scooter' ? SCOOTER_METERS / 2 : NARROW_METERS / 2)
+      + TRAIL_ROOM_METERS + TREE_TRAIL_ROOM;
+    const r = Math.ceil((zone + reachMost) / m);
+    // Every half pixel along the trail (some pieces, such as a join over a gap, have points only at their ends).
+    const along = [];
+    edge.points.forEach((p, k) => {
+      const q = edge.points[k + 1];
+      along.push(p);
+      if (!q) return;
+      const steps = Math.floor(Math.hypot(q.x - p.x, q.y - p.y) / 0.5);
+      for (let j = 1; j < steps; j++) along.push({ x: p.x + (q.x - p.x) * j / steps, y: p.y + (q.y - p.y) * j / steps });
+    });
+    for (const p of along) {
+      for (let ny = Math.max(0, Math.floor(p.y) - r); ny <= Math.min(height - 1, Math.floor(p.y) + r); ny++) {
+        for (let nx = Math.max(0, Math.floor(p.x) - r); nx <= Math.min(width - 1, Math.floor(p.x) + r); nx++) {
+          const out = Math.hypot(nx + 0.5 - p.x, ny + 0.5 - p.y) * m - zone;
+          const tenths = out <= 0 ? 0 : Math.min(255, Math.round(out * 10));
+          const k = ny * width + nx;
+          if (tenths < clearOf[k]) clearOf[k] = tenths;
         }
       }
     }
   });
+  /** Whether a thing reaching `reach` meters out from its middle can stand at (x, y) (pixels). */
+  const fits = (x, y, reach) => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    if (ix < 0 || iy < 0 || ix >= width || iy >= height) return false;
+    return clearOf[iy * width + ix] > reach * 10;
+  };
+  const nearTrail = { at: (i) => clearOf[i] === 0 };
   // The controls, the start and the finish stay in the open.
   const marks = [course.layout.start, course.layout.finish, ...course.layout.controls];
   const clearAround = 4 / m;
@@ -980,7 +1006,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
         const iy = Math.floor(y);
         if (ix >= width || iy >= height) continue;
         const i = iy * width + ix;
-        if (nearTrail[i] || t[i] === 3 || cleared[i]) continue;
+        if (clearOf[i] === 0 || cleared[i]) continue;
         if (marks.some((p) => Math.hypot(p.x - x, p.y - y) < clearAround)) continue;
         // The small things: young trees, stumps, tufts.
         const small = UNDERGROWTH[ground[i]];
@@ -989,6 +1015,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
             if (random() > (2 * 2) / (small[thing] * small[thing] * thin)) continue;
             const sx = x + (random() - 0.5) * cell;
             const sy = y + (random() - 0.5) * cell;
+            const ii = Math.floor(sy) * width + Math.floor(sx);
             let shape = thing;
             let size = 1;
             if (thing === 'young') {
@@ -999,6 +1026,9 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
             } else {
               size = 0.8 + random() * 0.5;
             }
+            // Its own place: not on a trail, nor reaching in over one (a young tree's branches; a stump, a tuft).
+            const reach = thing === 'young' ? size * crownShare(shape) : 0.4;
+            if (!fits(sx, sy, reach) || cleared[ii]) continue;
             // Young trees in meshes of their own (shorter, set a little lower).
             add(thing === 'young' ? `young-${shape}` : shape, [sx * m, heightAt(sx, sy) - (thing === 'young' ? 0.15 : 0.05),
               sy * m, size, random() * Math.PI * 2]);
@@ -1012,6 +1042,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
         let kind = kinds[0];
         for (const k of kinds) { pick -= profile.trees[k]; if (pick <= 0) { kind = k; break; } }
         const size = profile.treeHeight[0] + random() * (profile.treeHeight[1] - profile.treeHeight[0]);
+        if (!fits(x, y, size * crownShare(kind))) continue;
         add(kind, [x * m, heightAt(x, y) - 0.2, y * m, size, random() * Math.PI * 2]);
       }
     }
@@ -1073,7 +1104,7 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
           const i = Math.floor(y) * width + Math.floor(x);
           const spacing = profile.spacing[ground[i]];
           count++;
-          if (spacing && !nearTrail[i] && !cleared[i] && t[i] !== 3) sum += 1 / (spacing * spacing * thin);
+          if (spacing && !nearTrail.at(i) && !cleared[i]) sum += 1 / (spacing * spacing * thin);
         }
       }
       thickness[cy * seeColumns + cx] = count ? (sum / count) * CROWN_METERS : 0;
