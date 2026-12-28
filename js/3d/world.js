@@ -788,7 +788,7 @@ function trailMeshes(course, heightAt, m, keep, kinds) {
 }
 
 /** In 3D the skier is on a trail this far (m) out past its side as drawn, a little room each side. */
-const TRAIL_ROOM_METERS = 0.5;
+const TRAIL_ROOM_METERS = 0.8;
 
 /**
  * The trails as the 3D world draws them: kinds[edge] ('wide', 'narrow', 'scooter'), and under(x, y), the kind of

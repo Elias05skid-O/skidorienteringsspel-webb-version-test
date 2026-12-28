@@ -7,6 +7,10 @@
 
 /** A trail shorter than this (m) between two crossings is too short to measure: it takes its kind from those round it. */
 const SHORT_TRAIL_METERS = 15;
+/** A line green along this share of its middle (or more) is solid, not dashed. */
+const SOLID_SHARE = 0.95;
+/** … on a trail at least this long (m). */
+const SOLID_MIN_METERS = 40;
 /** The trail picture is put right this far (m) out from each trail's line, where it already shows a trail. */
 const PAINT_METERS = 8;
 
@@ -18,12 +22,17 @@ const PAINT_METERS = 8;
 export function readTrailKinds(rgba, width, height, graph, metersPerPixel, types, { trustTypes = false } = {}) {
   const edges = graph.edges;
   const measured = edges.map((edge) => measure(rgba, width, height, edge.points));
-  // With trustTypes (a trail picture from the OCAD file's symbols) wide and narrow are as the picture says;
-  // only the snowmobile tracks are read from the map.
+  // Solid only counts on a trail long enough to have shown its dashes (a short bit may lie on one dash).
+  measured.forEach((m, k) => { if (m && edges[k].length * metersPerPixel < SOLID_MIN_METERS) m.solid = false; });
+  // With trustTypes (a trail picture from the OCAD file's symbols) wide and narrow are as the picture says, but
+  // a solid green line is always wide and the snowmobile tracks are read from the map.
   const split = trustTypes ? null : thicknessSplit(measured, edges);
   let kinds = measured.map((m) => {
     if (!m) return null;
     if (m.scooter) return 'scooter';
+    // There a solid green line, however thick it is drawn, is a wide trail (one skates on it); dashed ones go as
+    // the picture says.
+    if (trustTypes) return m.solid ? 'wide' : null;
     if (split == null) return null;
     return m.thickness > split ? 'wide' : 'narrow';
   });
@@ -73,6 +82,8 @@ function measure(rgba, width, height, pts) {
     return rgba[i + 1] > rgba[i] + 45 && rgba[i + 1] > rgba[i + 2] + 20;
   };
   const widths = [];
+  let centre = 0;
+  let centreGreen = 0;
   // Across the line, from 8 pixels out on one side to 8 on the other: green (g), white (w) or other (.).
   const hollowSpans = [];
   const solidSpans = [];
@@ -84,6 +95,9 @@ function measure(rgba, width, height, pts) {
     let ny = b.x - a.x;
     const l = Math.hypot(nx, ny) || 1;
     nx /= l; ny /= l;
+    // Along the middle of the line: green here (within a pixel), or a gap (a dashed line's white).
+    centre++;
+    if (green(p.x, p.y) || green(p.x + nx, p.y + ny) || green(p.x - nx, p.y - ny)) centreGreen++;
     let best = 0;
     for (let o = -2; o <= 2; o++) {
       const cx = p.x + nx * o;
@@ -144,7 +158,9 @@ function measure(rgba, width, height, pts) {
     const full = solidSpans.filter((w) => w >= span * 0.75).length;
     scooter = span <= 14 && full / samples >= 0.15;
   }
-  return { thickness: widths[Math.floor(widths.length / 2)], scooter };
+  // Solid: green all along, no white dashes in it (a skating trail, a wide one, on the OCAD-drawn maps).
+  const solid = centre > 0 && centreGreen / centre >= SOLID_SHARE;
+  return { thickness: widths[Math.floor(widths.length / 2)], scooter, solid };
 }
 
 /**
