@@ -58,18 +58,16 @@ export const isSprint = (course) => /\bsprint\b/i.test(course.name ?? '');
 export const ROUTE_STEP = 0.5;
 const DEFAULT_TEMPO_INDEX = 2;
 /**
- * In 3D the race goes nearer real time, so it looks as skiing does. Q / E (the effort) set the tempo too: 2× at
- * 50 %, twice as fast for each 50 % more (4× at 100 %), half as fast for each 50 % less.
+ * In 3D the race goes nearer real time, so it looks as skiing does. Q / E (the effort) set the tempo too: 2.14× at
+ * 50 %, twice as fast for each 50 % more, half as fast for each 50 % less.
  */
-const FIRST_PERSON_TEMPO = 2;
+const FIRST_PERSON_TEMPO = 2.14;
 const MAX_FRAME_SECONDS = 0.1;
 const START_TRAIL_DISTANCE = 60;
 /** A control or finish off the trails is taken this much (pixels) further away than the nearest trail. */
 const OFF_TRAIL_MARGIN = 2;
 const TURN_PIXELS = 4;
 const NORMAL_EFFORT = 50;
-/** In 3D one starts at this effort: some 2.1 times real time (see tempo). */
-const FIRST_PERSON_EFFORT = 55;
 const EFFORT_STEP = 10;
 /** The touch stick: how far the knob can go from the middle, as a share of the ring's width. */
 const STICK_REACH = 0.36;
@@ -112,8 +110,8 @@ const GLIDE_START_GRADE = 9;
  * (GRIP_SECONDS). Not slower than SKID_LEAST_KMH: then braking is a plough.
  */
 const SKID_TURN_RATE = 2.6;
-const SKID_GRIP_SECONDS = 0.5;
-const SKID_SCRUB = 7;
+const SKID_GRIP_SECONDS = 0.7;
+const SKID_SCRUB = 2.2;
 const GRIP_SECONDS = 0.08;
 const SKID_LEAST_KMH = 6;
 /**
@@ -130,7 +128,7 @@ const FP_SMOOTH_METERS = 8;
 /** In 3D: ↓ / S turns round, this fast (radians per second). */
 const LOOK_TURN_ROUND_SPEED = 4.5;
 /** In 3D the speed is this share of that on the 2D map: in 3D one sees how fast it goes. */
-const FIRST_PERSON_SPEED = 0.9;
+const FIRST_PERSON_SPEED = 0.99;
 /** In 3D: the map in the holder is centred on the next control and shows at least this many meters across … */
 const HOLDER_METERS = 260;
 /** … and always the skier too, with this much room round (a share of the way to the control). */
@@ -943,7 +941,7 @@ class Race {
     this.keyboardErg = new KeyboardErg();
     this.ergReading = NO_READING;
     this.ergAverage.clear();
-    this.effort = this.firstPerson && !this.managed && !this.fair ? FIRST_PERSON_EFFORT : NORMAL_EFFORT;
+    this.effort = NORMAL_EFFORT;
     this.clickTarget = null;
     this.going = false;
     this.started = false;
@@ -1357,6 +1355,8 @@ class Race {
         const pixels = this.started && !this.finished ? this.glideOrGo(seconds, grade, true, braking, target)
           : this.skier.changeSpeed(0, seconds, m);
         this.lean = (this.lean ?? 0) * Math.exp(-real / 0.2);
+        this.skidYaw = 0;
+        this.skidding = false;
         // (The way one goes: along the trail, for a skid out of it.)
         fp.move = this.trailHeading;
         const step = this.follower.advance(pixels);
@@ -1400,7 +1400,11 @@ class Race {
       this.turnRoundLeft -= step;
     }
     // A skid: braking while turning, fast enough. The skis turn faster, and the skier slides on.
-    const skidding = braking && turning !== 0 && this.skier.speedKmh > SKID_LEAST_KMH;
+    // (Once in a skid, it goes on down to a slow speed, not into a plough at once.)
+    const skidding = braking && turning !== 0 && this.skier.speedKmh > (this.skidding ? 2 : SKID_LEAST_KMH);
+    // (In a skid the skis are parallel, on their edges, not in a plough.)
+    this.braking = braking && !skidding;
+    this.skidding = skidding;
     const rateGoal = turning * (skidding ? SKID_TURN_RATE : FP_TURN_RATE);
     fp.rate += (rateGoal - fp.rate) * (1 - Math.exp(-real / (skidding ? 0.1 : FP_TURN_EASE)));
     this.lookHeading += fp.rate * real;
@@ -1411,6 +1415,8 @@ class Race {
       * (1 - Math.exp(-real / (skidding ? SKID_GRIP_SECONDS : GRIP_SECONDS)));
     fp.move = Math.atan2(Math.sin(fp.move), Math.cos(fp.move));
     const across = Math.abs(Math.sin(angleBetween(fp.move, this.lookHeading)));
+    // How far the skis are turned from the way one goes (radians): the 3D view looks the way one goes.
+    this.skidYaw = angleBetween(fp.move, this.lookHeading);
     // Leaning into the turn (the 3D view tilts with it): more in a skid, the more the skis are across.
     const leanGoal = skidding ? Math.sign(turning) * Math.min(1, 0.4 + across * 1.5) : fp.rate / FP_TURN_RATE * 0.3;
     this.lean = (this.lean ?? 0) + (leanGoal - (this.lean ?? 0)) * (1 - Math.exp(-real / 0.15));
@@ -1421,7 +1427,7 @@ class Race {
       const onTrail = trail !== TrailType.NONE && trail?.key !== 'none';
       const target = go ? this.speed(trail, grade) * factor : 0;
       const pixels = this.glideOrGo(seconds, grade, onTrail, braking && !skidding, target,
-        skidding ? 1 + SKID_SCRUB * across : 0);
+        skidding ? 0.3 + SKID_SCRUB * across : 0);
       this.skier.heading = fp.move;
       this.skier.x = Math.max(0, Math.min(this.course.width - 1, this.skier.x + dirX * pixels));
       this.skier.y = Math.max(0, Math.min(this.course.height - 1, this.skier.y + dirY * pixels));

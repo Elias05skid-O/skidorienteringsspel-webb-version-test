@@ -14,7 +14,7 @@ const POLE_LENGTH = 1.15;
 /** Each pose goes over to the next this smoothly (seconds). */
 const POSE_SECONDS = 0.1;
 
-const Style = { STAND: 0, SKATE: 1, DOUBLE_POLE: 2, DIAGONAL: 3, TUCK: 4, PLOUGH: 5 };
+const Style = { STAND: 0, SKATE: 1, DOUBLE_POLE: 2, DIAGONAL: 3, TUCK: 4, PLOUGH: 5, SKID: 6 };
 
 export class SkierRig {
   constructor() {
@@ -85,7 +85,7 @@ export class SkierRig {
    */
   update(seconds, state) {
     const speed = state.speedKmh || 0;
-    const style = state.braking ? Style.PLOUGH
+    const style = state.skid ? Style.SKID : state.braking ? Style.PLOUGH
       : speed < 1 ? Style.STAND
       : state.grade < -6 && speed > 22 ? Style.TUCK
         : state.trail === 'wide' ? Style.SKATE
@@ -93,7 +93,7 @@ export class SkierRig {
     // Faster: quicker strokes.
     const share = Math.min(1, speed / 25);
     const rate = style === Style.DIAGONAL ? 0.7 + 0.5 * share : 0.55 + 0.45 * share;
-    if (style !== Style.STAND && style !== Style.TUCK && style !== Style.PLOUGH) this.phase = (this.phase + seconds * rate) % 2;
+    if (style !== Style.STAND && style !== Style.TUCK && style !== Style.PLOUGH && style !== Style.SKID) this.phase = (this.phase + seconds * rate) % 2;
     const blend = 1 - Math.exp(-seconds / POSE_SECONDS);
 
     // The arms and the poles.
@@ -108,13 +108,13 @@ export class SkierRig {
     }
 
     // The skis.
-    const poses = this.skis.map((ski) => skiPose(style, ski.userData.side, this.phase, share));
+    const poses = this.skis.map((ski) => skiPose(style, ski.userData.side, this.phase, share, state.skid));
     this.skiPoses = this.skiPoses ? this.skiPoses.map((p, i) => mixPose(p, poses[i], blend)) : poses;
     this.skis.forEach((ski, i) => {
       const p = this.skiPoses[i];
       // Bent knees (a bump taken in the legs): the skis come up towards the eyes.
       ski.position.set(p.x, GROUND + p.lift + (state.knees || 0) * 0.8, FEET + p.z);
-      ski.rotation.set(p.pitch, p.yaw, 0);
+      ski.rotation.set(p.pitch, p.yaw, p.roll);
     });
     // Skating, the body goes over onto each ski in turn.
     return style === Style.SKATE ? Math.sin(this.phase * Math.PI) * 0.12 * share : 0;
@@ -137,6 +137,11 @@ function armPose(style, s, u, share) {
     // Braking: the hands low and out to the sides, the poles held back off the snow.
     const hand = new THREE.Vector3(s * 0.42, -0.5, -0.5);
     return { hand, tip: hand.clone().add(new THREE.Vector3(s * 0.35, -0.55, 1.1)) };
+  }
+  if (style === Style.SKID) {
+    // A slalom skid: low, the hands forward and out for balance, the poles pointing back.
+    const hand = new THREE.Vector3(s * 0.4, -0.45, -0.62);
+    return { hand, tip: hand.clone().add(new THREE.Vector3(s * 0.2, -0.45, 1.0)) };
   }
   if (style === Style.TUCK) {
     // Hands together in front, the poles under the arms, pointing back.
@@ -202,12 +207,19 @@ function placePole(arm) {
 }
 
 /** A ski's place: x to the side, z along, lift up, yaw (tips out) and pitch. */
-function skiPose(style, s, phase, share) {
-  const parallel = { x: s * 0.13, z: 0, lift: 0, yaw: 0, pitch: 0 };
+function skiPose(style, s, phase, share, skid) {
+  const parallel = { x: s * 0.13, z: 0, lift: 0, yaw: 0, pitch: 0, roll: 0 };
+  if (style === Style.SKID) {
+    // A slalom skid: both skis parallel, turned across the way one goes, on their edges (into the turn), the
+    // inner ski a little ahead.
+    const yaw = -(skid?.yaw ?? 0);
+    const lean = skid?.lean ?? 0;
+    return { x: s * 0.15 + lean * 0.12, z: s * yaw * 0.25, lift: 0, yaw, pitch: 0, roll: -lean * 0.45 };
+  }
   if (style === Style.STAND || style === Style.DOUBLE_POLE) return parallel;
   if (style === Style.TUCK) return { ...parallel, x: s * 0.16 };
   // The snowplough: the tips close together, the tails pushed far out, the skis on their inner edges.
-  if (style === Style.PLOUGH) return { x: s * 0.36, z: 0.1, lift: 0, yaw: s * 0.32, pitch: 0 };
+  if (style === Style.PLOUGH) return { x: s * 0.36, z: 0.1, lift: 0, yaw: s * 0.32, pitch: 0, roll: 0 };
   if (style === Style.DIAGONAL) {
     // Each ski slides forward in turn.
     const k = Math.sin((phase + (s > 0 ? 0 : 1)) * Math.PI);
@@ -220,7 +232,8 @@ function skiPose(style, s, phase, share) {
   // Clearly a skate: the skis in a wide V, each pushed out to its side in turn and lifted back in.
   const out = pushing ? Math.sin(t * Math.PI) * 0.3 * (0.6 + 0.4 * share) : 0;
   const lift = pushing && t > 0.55 ? Math.sin(((t - 0.55) / 0.45) * Math.PI) * 0.12 : 0;
-  return { x: s * (0.26 + out), z: pushing ? t * 0.15 : 0, lift, yaw: -s * (0.42 + out * 0.6), pitch: lift * 0.4 };
+  return { x: s * (0.26 + out), z: pushing ? t * 0.15 : 0, lift, yaw: -s * (0.42 + out * 0.6), pitch: lift * 0.4,
+    roll: 0 };
 }
 
 function mixPose(a, b, t) {

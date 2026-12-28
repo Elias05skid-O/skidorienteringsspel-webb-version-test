@@ -247,7 +247,8 @@ export class FirstPersonView {
     const race = this.race;
     const m = this.course.metersPerPixel;
     const p = race.skier.position;
-    const look = race.lookHeading ?? race.skier.heading;
+    // (In a skid, the way one goes, the skis turned across it.)
+    const look = (race.lookHeading ?? race.skier.heading) - (race.skidYaw ?? 0) * 0.8;
     if (this.heading == null) this.heading = look;
     const turn = Math.atan2(Math.sin(look - this.heading), Math.cos(look - this.heading));
     this.heading += Math.abs(turn) > 1.2 ? turn : turn * (1 - Math.exp(-realSeconds / TURN_SECONDS));
@@ -258,7 +259,9 @@ export class FirstPersonView {
     this.bob += realSeconds * BOB_RATE * Math.PI * 2 * (speedShare > 0.05 ? 1 : 0);
     // The legs as springs: the feet follow the snow, the body (the eyes) comes after on bent knees, so a bump is
     // taken in the legs, not as stiff legs (a spring and damper between the feet and the body).
-    const stand = ground + EYE_HEIGHT + Math.sin(this.bob) * BOB_METERS * speedShare;
+    // (In a skid one sinks low on bent knees, as a slalom skier.)
+    const stand = ground + EYE_HEIGHT + Math.sin(this.bob) * BOB_METERS * speedShare
+      - (race.skidding ? 0.22 * Math.min(1, Math.abs(race.lean ?? 0)) : 0);
     if (this.eyeY == null) { this.eyeY = stand; this.eyeSpeed = 0; }
     const dt = Math.min(0.05, realSeconds);
     for (let k = 0; k < 4; k++) {
@@ -273,6 +276,7 @@ export class FirstPersonView {
     clock.value += realSeconds;
     const sway = this.rig.update(realSeconds, { speedKmh: race.skier.speedKmh, trail: race.trail?.key ?? 'none',
       braking: !!race.braking,
+      skid: race.skidding ? { yaw: race.skidYaw ?? 0, lean: race.lean ?? 0 } : null,
       knees: this.knees ?? 0,
       grade: Number.isFinite(race.grade) ? race.grade : 0 });
     // Skating, the eyes go over to each side in turn.
@@ -281,7 +285,7 @@ export class FirstPersonView {
     const ahead = this.world.skierGround(p.x + Math.sin(heading) * 8 / m, p.y - Math.cos(heading) * 8 / m);
     const slope = Math.atan2(ahead - ground, 8);
     // (Leaning into a turn, more in a skid.)
-    this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25 - (race.lean ?? 0) * 0.12);
+    this.camera.rotation.set(-0.08 + slope * 0.6, -heading, -sway * 0.25 - (race.lean ?? 0) * (race.skidding ? 0.24 : 0.12));
     this.camera.updateMatrixWorld();
     const drawn = this.world.updateDetail?.(this.camera.position, this.place.sky.fogFar, this.camera);
     if (drawn && this.meter) {
@@ -296,7 +300,7 @@ export class FirstPersonView {
     this.shadow.setMatrixAt(0, this.shadowMatrix);
     this.shadow.instanceMatrix.needsUpdate = true;
     this.treeSnow.update(realSeconds, () => this.world.treeNear?.(this.camera.position));
-    this.powder.update(realSeconds, { speedKmh: race.skier.speedKmh || 0, braking: !!race.braking });
+    this.powder.update(realSeconds, { speedKmh: race.skier.speedKmh || 0, braking: !!race.braking || !!race.skidding });
 
     this.dome.position.copy(this.camera.position);
     this.snow?.update(realSeconds, this.camera.position);
