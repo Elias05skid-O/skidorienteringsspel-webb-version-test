@@ -511,10 +511,26 @@ export function hazeTowardsSun(sky) {
  */
 export const TREE_DETAIL_METERS = 45;
 
-export function windInTrees(material, only = '') {
+export function windInTrees(material, only = '', { tiers = false } = {}) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.time = clock;
-    shader.vertexShader = 'uniform float time;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+    if (tiers) {
+      // The solid far trees: tiers of branches (dark beneath each, a little snow on its top) and a mottle of
+      // needles, worked out on the tree's own surface: a few sums for each pixel, no picture.
+      // (The angle round the tree worked out here, for each pixel: at the cone's tip it has none.)
+      shader.fragmentShader = 'varying vec3 vTreeOn;\n' + shader.fragmentShader.replace('#include <color_fragment>',
+        `#include <color_fragment>
+        if (diffuseColor.g > diffuseColor.r * 1.15) {
+          float x = atan(vTreeOn.z, vTreeOn.x + 1e-5);
+          float y = vTreeOn.y;
+          float f = fract(y * 11.0 + sin(x * 5.0) * 0.18 + sin(x * 13.0 + y * 7.0) * 0.12);
+          diffuseColor.rgb *= mix(0.5, 1.08, smoothstep(0.0, 0.45, f));
+          diffuseColor.rgb *= 0.86 + 0.14 * sin(x * 23.0 + y * 71.0) * sin(x * 7.0 - y * 43.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.78, 0.88), smoothstep(0.86, 0.97, f) * 0.5 * step(0.25, y));
+        }`);
+    }
+    shader.vertexShader = (tiers ? 'varying vec3 vTreeOn;\n' : '') + 'uniform float time;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      ${tiers ? 'vTreeOn = position;' : ''}
       #ifdef USE_INSTANCING
         vec3 treeAt = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
       #else
@@ -536,7 +552,7 @@ export function windInTrees(material, only = '') {
       float away = distance((modelMatrix * vec4(treeAt, 1.0)).xz, cameraPosition.xz);
       if (away ${only === 'near' ? '>' : '<'} ${TREE_DETAIL_METERS.toFixed(1)}) transformed = vec3(0.0);` : ''}`);
   };
-  material.customProgramCacheKey = () => 'wind-in-trees' + only;
+  material.customProgramCacheKey = () => 'wind-in-trees' + only + (tiers ? '-tiers' : '');
 }
 
 /**
@@ -734,6 +750,24 @@ export function treeAtlas() {
   canvas.width = size;
   canvas.height = size;
   const g = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 16;
+  // Painted now; painted again with the photographs of twigs and bark when they have come.
+  let gone = false;
+  texture.addEventListener('dispose', () => { gone = true; });
+  if (!photos.twigs) {
+    loadPhotos().then(() => {
+      if (gone || !photos.twigs) return;
+      g.clearRect(0, 0, size, size);
+      paint();
+      texture.needsUpdate = true;
+    });
+  }
+  paint();
+  return texture;
+
+  function paint() {
   let seed = 4242;
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   // A needle's colour: dark inside the branch (shade 0), lighter out at the twigs' tips, this year's growth (1).
@@ -792,6 +826,28 @@ export function treeAtlas() {
       }
     };
     ctx.lineCap = 'butt';
+    if (photos.twigs) {
+      // Photographed twigs: one out along each side twig, and three end to end along the branch; then a little
+      // darker, as a spruce's green is in winter.
+      const twig = (px, py, angle, length) => {
+        const [cx, cy, cw, ch] = TWIG_CELLS[Math.floor(random() * TWIG_CELLS.length)];
+        const s = length / ch;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(angle + Math.PI / 2);
+        ctx.drawImage(photos.twigs, cx, cy, cw, ch, -cw * s / 2, -ch * s, cw * s, ch * s);
+        ctx.restore();
+      };
+      for (let n = twigs.length - 1; n >= 0; n--) {
+        const tw = twigs[n];
+        twig(tw.bx, tw.by, tw.angle * 0.85 + (random() - 0.5) * 0.2, tw.reach * (1.05 + random() * 0.2));
+      }
+      for (const [t, l] of [[0.62, 0.4], [0.3, 0.42], [0, 0.42]]) twig(x + t * w, mid, (random() - 0.5) * 0.1, w * l);
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = 'rgba(12, 34, 22, 0.38)';
+      ctx.fillRect(x - w * 0.1, y - h * 0.1, w * 1.2, h * 1.2);
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
     for (const tw of twigs) {
       const [ex, ey] = tipOf(tw);
       // Small twigs off the twig, forward, each needled.
@@ -814,6 +870,7 @@ export function treeAtlas() {
     ctx.moveTo(x, mid);
     ctx.lineTo(x + w * 0.93, mid);
     ctx.stroke();
+    }
     // Snow: clumps lying along the twigs (several small rounded lumps together, long the way the twig goes),
     // white on top, blue-grey at their lower edge, thicker near the trunk; and a few flakes caught in needles.
     // One clump: an uneven outline (soft lumps), long the way the twig goes; the blue-grey shade a little below
@@ -821,18 +878,38 @@ export function treeAtlas() {
     const clump = (cx, cy, along, length, thick) => {
       const ux = Math.cos(along);
       const uy = Math.sin(along);
+      if (photos.twigs) {
+        // On the photographed twigs: snow caught in the needles, many small flakes and lumps, thick in the
+        // middle and thinning out, a few blue-grey ones underneath for shade.
+        for (const [fill, count, shift] of [['rgba(170, 186, 212, 0.8)', 0.35, 0.3], ['rgba(248, 250, 255, 0.95)', 1, 0]]) {
+          ctx.fillStyle = fill;
+          const number = Math.round(length * thick / (k * k) * 0.55 * count) + 6;
+          for (let n = 0; n < number; n++) {
+            const s = (random() + random() - 1) * 0.6;
+            const c = (random() + random() - 1) * 0.9;
+            const r = (1.2 + random() * 2.6) * k * (1 - Math.abs(s) * 0.8);
+            ctx.beginPath();
+            ctx.arc(cx + ux * s * length - uy * c * thick, cy + uy * s * length + ux * c * thick + shift * thick, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        return;
+      }
       const points = 28;
       // (Soft lumps: each point's bulge the mean of a few random ones round it.)
       const raw = [...Array(points)].map(() => random());
       const bumps = raw.map((_, n) => 0.72 + 0.42 * (raw[n] + raw[(n + 1) % points] + raw[(n + points - 1) % points]) / 3);
-      for (const [fill, shift] of [['rgba(156, 174, 204, 0.9)', 0.3], ['rgba(247, 250, 255, 1)', 0]]) {
+      const layers = photos.twigs
+        ? [['rgba(236, 242, 252, 0.35)', 0, 1.25], ['rgba(176, 192, 218, 0.75)', 0.25, 1], ['rgba(246, 249, 255, 0.95)', 0, 0.92]]
+        : [['rgba(156, 174, 204, 0.9)', 0.3, 1], ['rgba(247, 250, 255, 1)', 0, 1]];
+      for (const [fill, shift, grow] of layers) {
         ctx.fillStyle = fill;
         ctx.beginPath();
         for (let n = 0; n < points; n++) {
           const a = (n / points) * Math.PI * 2;
           const r = bumps[n];
-          const along2 = Math.cos(a) * length / 2 * r;
-          const across = Math.sin(a) * thick * r * (1 - Math.abs(Math.cos(a)) * 0.3);
+          const along2 = Math.cos(a) * length / 2 * r * grow;
+          const across = Math.sin(a) * thick * r * grow * (1 - Math.abs(Math.cos(a)) * 0.3);
           const px = cx + ux * along2 - uy * across;
           const py = cy + uy * along2 + ux * across + shift * thick;
           if (n === 0) ctx.moveTo(px, py);
@@ -843,11 +920,11 @@ export function treeAtlas() {
       }
     };
     for (const tw of twigs) {
-      if (random() < 0.45) continue;
+      if (random() < (photos.twigs ? 0.55 : 0.45)) continue;
       const [ex, ey] = tipOf(tw);
       const s = 0.15 + random() * 0.4;
       const along = Math.atan2(ey - tw.by, ex - tw.bx);
-      const length = tw.reach * (0.22 + random() * 0.2);
+      const length = tw.reach * (0.22 + random() * 0.2) * (photos.twigs ? 0.7 : 1);
       clump(tw.bx + (ex - tw.bx) * (s + 0.2), tw.by + (ey - tw.by) * (s + 0.2), along, length,
         length * (0.22 + random() * 0.12));
     }
@@ -921,6 +998,12 @@ export function treeAtlas() {
   };
   bark([0.76, 0.52, 0.84, 0.62], '#4b3a2d', 'rgba(38, 28, 22, 0.8)', 'rgba(112, 96, 82, 0.6)');
   bark([0.86, 0.52, 0.94, 0.62], '#a2603a', 'rgba(70, 38, 24, 0.85)', 'rgba(196, 128, 84, 0.7)');
+  // The photographed bark over the painted, where it has come.
+  for (const [box, picture] of [[[0.76, 0.52, 0.84, 0.62], photos.barkSpruce], [[0.86, 0.52, 0.94, 0.62], photos.barkPine]]) {
+    if (!picture) continue;
+    [x, y, w, h] = at(box);
+    g.drawImage(picture, x, y, w, h);
+  }
   // A whole spruce, side on: the trunk, then branches drooping out each side, tier on tier, smaller upwards.
   const branchPicture = document.createElement('canvas');
   branchPicture.width = 512;
@@ -956,8 +1039,8 @@ export function treeAtlas() {
     const d = Math.sqrt(random());
     pineTuft(g, px + Math.cos(a) * d * w * 0.24, y + h * 0.24 + Math.sin(a) * d * h * 0.17, w * 0.13);
   }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 16;
-  return texture;
+  }
 }
+
+/** The twigs in the twigs' photograph: x, y, width, height of each (in its pixels). */
+const TWIG_CELLS = [[17, 0, 479, 512], [551, 0, 435, 512], [1060, 0, 440, 512], [1565, 0, 454, 512]];

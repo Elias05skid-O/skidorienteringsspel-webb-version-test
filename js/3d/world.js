@@ -1232,9 +1232,9 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   windInTrees(treeMaterial, 'near');
   // The simple trees: all of them in squares further off; in the near squares only those beyond the full ones.
   const farMaterial = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
-  windInTrees(farMaterial);
+  windInTrees(farMaterial, '', { tiers: true });
   const farBeyondMaterial = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
-  windInTrees(farBeyondMaterial, 'far');
+  windInTrees(farBeyondMaterial, 'far', { tiers: true });
   const shapes = {};
   for (const k of new Set([...kinds, 'spruce', 'pine'])) {
     for (let v = 0; v < TREE_VARIANTS; v++) shapes[v ? `${k}~${v}` : k] = treeGeometry(k, keep, v);
