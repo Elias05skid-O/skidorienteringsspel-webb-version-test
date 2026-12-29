@@ -570,7 +570,8 @@ export function glintingSnow(material) {
       vSnowAt = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
     shader.fragmentShader = 'varying vec3 vSnowAt;\nuniform sampler2D snowRough;\nuniform float sheenOn;\n' + NOISE + shader.fragmentShader.replace('#include <opaque_fragment>',
       `#if NUM_DIR_LIGHTS > 0
-      if (sheenOn > 0.5) {
+      // (Only near, where it shows: further off a pixel holds many bumps, the sheen evens out.)
+      if (sheenOn > 0.5 && length(vViewPosition) < 70.0) {
         vec3 toSun = directionalLights[0].direction;
         vec3 half_ = normalize(toSun + normalize(vViewPosition));
         float rough = texture2D(snowRough, vSnowAt.xz / 3.0).r;

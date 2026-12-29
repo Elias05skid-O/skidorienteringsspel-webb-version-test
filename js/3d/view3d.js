@@ -170,7 +170,9 @@ export class FirstPersonView {
     const light = skyLight(this.renderer, all, this.place.sky);
     if (!light) return;
     this.skyLight = light;
-    for (const scene of [this.scene, this.rigScene]) {
+    // (Only for the skier's own skis, poles and gloves, near: on the world's large surfaces, the trails, it costs
+    // more than it shows.)
+    for (const scene of [this.rigScene]) {
       scene.environment = light.texture;
       scene.environmentIntensity = 0.6;
       scene.environmentRotation.y = light.turn;
