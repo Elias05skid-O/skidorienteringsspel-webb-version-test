@@ -8,7 +8,7 @@ import { IS_TEST } from '../site.js';
 import { placeOf } from './places.js';
 import { SkierRig } from './skier3d.js';
 import { Snowfall, thumbCompass, RaceSounds, startPlace, finishCrowd, SkiTracks } from './extras.js';
-import { clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder, TreeSnow, treeShadowMaterial, shadowStrip } from './look.js';
+import { loadPhotos, skyLight, clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder, TreeSnow, treeShadowMaterial, shadowStrip } from './look.js';
 
 /** The eyes are this high (m) above the snow. */
 const EYE_HEIGHT = 1.7;
@@ -74,6 +74,8 @@ export class FirstPersonView {
     window.addEventListener('keydown', this.onKey);
     window.addEventListener('pointerdown', this.onTouch);
     // Built a moment later, so the note is on the screen while the world is made.
+    // The photographs (sky, twigs, bark, snow) come while the world is made; until then the painted ones stand.
+    loadPhotos();
     this.timer = setTimeout(() => this.build(), 30);
   }
 
@@ -156,6 +158,22 @@ export class FirstPersonView {
     this.hintUntil = performance.now() + 8000;
     this.warmUp();
     this.ready = true;
+    loadPhotos().then((all) => this.usePhotos(all));
+  }
+
+  /** The photographs in: the sky's, the light from the sky on made things, and in the trees and the snow. */
+  usePhotos(all) {
+    if (this.gone || !this.renderer) return;
+    this.dome.usePhotos(all);
+    this.world.usePhotos?.(all);
+    const light = skyLight(this.renderer, all, this.place.sky);
+    if (!light) return;
+    this.skyLight = light;
+    for (const scene of [this.scene, this.rigScene]) {
+      scene.environment = light.texture;
+      scene.environmentIntensity = 0.6;
+      scene.environmentRotation.y = light.turn;
+    }
   }
 
   /** The map holder: a dark board with the map on it, held in front of the chest. */
@@ -360,6 +378,9 @@ export class FirstPersonView {
   }
 
   dispose() {
+    this.gone = true;
+    this.skyLight?.dispose();
+    this.dome?.disposePhoto?.();
     clearTimeout(this.timer);
     window.removeEventListener('keydown', this.onKey);
     window.removeEventListener('pointerdown', this.onTouch);

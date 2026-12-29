@@ -4,6 +4,44 @@
 // done as the world is drawn.
 import * as THREE from '../vendor/three.min.js';
 
+/**
+ * Photographs (CC0, from Poly Haven: see CREDITS.md): the sky, a spruce's twigs, bark, the snow's surface. Loaded
+ * once while the world is being built; until they have come, the painted ones stand in (so nothing waits for
+ * them). The twigs' sheet: four twigs side by side, each in a 512-pixel cell, their base at the bottom.
+ */
+const PHOTO_FILES = {
+  sky: 'sky.jpg', twigs: 'twigs.webp', barkSpruce: 'bark-spruce.jpg', barkPine: 'bark-pine.jpg',
+  snowNormal: 'snow-normal.jpg', snowRough: 'snow-rough.jpg',
+};
+/** Where the sun is in the sky's photograph: across (0 to 1) and, the photograph's top half, its height. */
+const SKY_PHOTO = { sunU: 0.6006, below: 0.546875 };
+export const photos = {};
+let photosLoading = null;
+
+/** Loads the photographs (once); resolves with `photos` when all have come (those that fail are left out). */
+export function loadPhotos() {
+  photosLoading ??= Promise.all(Object.entries(PHOTO_FILES).map(([key, file]) => new Promise((done) => {
+    const picture = new Image();
+    picture.onload = () => (picture.decode ? picture.decode() : Promise.resolve()).catch(() => {})
+      .then(() => { photos[key] = picture; done(); });
+    picture.onerror = () => done();
+    picture.src = new URL(`../../assets/3d/${file}`, import.meta.url).href;
+  }))).then(() => photos);
+  return photosLoading;
+}
+
+/** A photograph as a texture (colour: sRGB; data such as normals: linear). */
+export function photoTexture(picture, { colour = true, repeat = true, mipmaps = true } = {}) {
+  const texture = new THREE.Texture(picture);
+  if (colour) texture.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = mipmaps;
+  texture.minFilter = mipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+  texture.anisotropy = 16;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 /** Seconds since the world was made: the wind and the clouds move with it. */
 export const clock = { value: 0 };
 
@@ -284,11 +322,17 @@ export function skyDome(sky, radius) {
       sunDir: { value: sun },
       clouds: { value: cloudPicture(sky.clouds ?? 0.5, sun) },
       time: clock,
+      // The sky's photograph (skyPhoto), turned so that its sun is where the place's sun is.
+      photo: { value: PLACEHOLDER },
+      photoOn: { value: 0 },
+      photoTurn: { value: SKY_PHOTO.sunU - Math.atan2(sun.x, sun.z) / (Math.PI * 2) },
+      photoBelow: { value: SKY_PHOTO.below },
     },
     vertexShader: `varying vec3 vDir;
       void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunColor; uniform vec3 sunDir; uniform sampler2D clouds;
-      uniform float time; varying vec3 vDir;
+      uniform float time; uniform sampler2D photo; uniform float photoOn; uniform float photoTurn; uniform float photoBelow;
+      varying vec3 vDir;
       void main() {
         vec3 dir = normalize(vDir);
         float h = max(dir.y, 0.0);
@@ -300,10 +344,12 @@ export function skyDome(sky, radius) {
         float mie = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5);
         col += sunColor * mie * 0.018 * (1.0 - 0.6 * h);
         col += sunColor * pow(max(mu, 0.0), 8.0) * 0.22 * (1.0 - h);
-        // The sun.
-        col += sunColor * smoothstep(0.99955, 0.99985, mu) * 6.0;
+        // The photograph of the sky above some 5 degrees (below it the haze: the photograph's own horizon is
+        // not this place's).
+        float e = asin(clamp(dir.y, -1.0, 1.0));
+        float photoShare = photoOn * smoothstep(0.08, 0.22, e);
         // Clouds: two layers of the cloud picture (cloudPicture), the lower one a little faster, so they have depth.
-        if (dir.y > 0.015) {
+        if (dir.y > 0.015 && photoShare < 0.999) {
           vec2 flat_ = dir.xz / dir.y;
           vec4 high = texture2D(clouds, flat_ * 0.16 + vec2(time * 0.0012, time * 0.0005));
           vec4 low = texture2D(clouds, flat_ * 0.11 + vec2(0.37, 0.61) + vec2(time * 0.002, time * 0.0008));
@@ -313,6 +359,12 @@ export function skyDome(sky, radius) {
           col = mix(col, mix(shade, sunlit, high.r), high.a * fade * 0.85);
           col = mix(col, mix(shade, sunlit, low.r), low.a * fade);
         }
+        if (photoShare > 0.0) {
+          vec2 at = vec2(fract(photoTurn + atan(dir.x, dir.z) / 6.2831853), 1.0 - (1.5707963 - e) / (photoBelow * 3.1415927));
+          col = mix(col, texture2D(photo, at).rgb, photoShare);
+        }
+        // The sun.
+        col += sunColor * smoothstep(0.99955, 0.99985, mu) * 6.0;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -321,7 +373,47 @@ export function skyDome(sky, radius) {
   const dome = new THREE.Mesh(geometry, material);
   dome.renderOrder = -1;
   dome.frustumCulled = false;
+  // When the photographs have come: the sky's photograph in.
+  dome.usePhotos = (all) => {
+    if (!all.sky) return;
+    material.uniforms.photo.value = photoTexture(all.sky, { repeat: false, mipmaps: false });
+    material.uniforms.photo.value.wrapS = THREE.RepeatWrapping;
+    material.uniforms.photoOn.value = 1;
+  };
+  dome.disposePhoto = () => { if (material.uniforms.photo.value !== PLACEHOLDER) material.uniforms.photo.value.dispose(); };
   return dome;
+}
+
+const PLACEHOLDER = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+PLACEHOLDER.needsUpdate = true;
+
+/**
+ * The light from the sky round about, for made things (painted metal, plastic, gloves: three's physical
+ * materials): the sky's photograph above, the snow below, made once into an environment (PMREM).
+ */
+export function skyLight(renderer, all, sky) {
+  if (!all.sky) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const g = canvas.getContext('2d');
+  const snow = g.createLinearGradient(0, 128, 0, 256);
+  snow.addColorStop(0, '#e8ecf2');
+  snow.addColorStop(1, '#c9d2de');
+  g.fillStyle = snow;
+  g.fillRect(0, 0, 512, 256);
+  g.drawImage(all.sky, 0, 0, 512, 256 * SKY_PHOTO.below);
+  const picture = new THREE.CanvasTexture(canvas);
+  picture.mapping = THREE.EquirectangularReflectionMapping;
+  picture.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const target = pmrem.fromEquirectangular(picture);
+  picture.dispose();
+  pmrem.dispose();
+  // Turned so the photograph's sun is where the place's sun is (three: u = atan(z, x) / 2pi + 0.5).
+  const sun = sunDirection(sky);
+  const turn = (SKY_PHOTO.sunU - 0.5) * Math.PI * 2 - Math.atan2(sun.z, sun.x);
+  return { texture: target.texture, turn, dispose: () => target.dispose() };
 }
 
 /**
