@@ -7,6 +7,7 @@ import { buildWorld } from './world.js';
 import { IS_TEST } from '../site.js';
 import { placeOf } from './places.js';
 import { SkierRig } from './skier3d.js';
+import { OtherSkiers } from './others3d.js';
 import { Snowfall, thumbCompass, RaceSounds, startPlace, finishCrowd, SkiTracks } from './extras.js';
 import { loadPhotos, skyLight, clock, skyDome, sunDirection, hazeTowardsSun, gradeColours, SnowPowder, TreeSnow, treeShadowMaterial, shadowStrip } from './look.js';
 
@@ -324,6 +325,11 @@ export class FirstPersonView {
     this.snow?.update(realSeconds, this.camera.position);
     this.start.update();
     this.crowd.update(realSeconds, this.camera.position);
+    // The other players, as whole skiers: made only when there are any.
+    if (race.others?.length || this.otherSkiers) {
+      this.otherSkiers ??= new OtherSkiers(this.scene, this.world.heightAt, m);
+      this.otherSkiers.update(realSeconds, race.others, this.camera.position);
+    }
     if (!race.fp && this.tracks.count) this.tracks.clear();
     this.tracks.update(p.x * m, p.y * m, this.tracks.heightAt,
       !!race.fp && !race.fp.onTrail && (race.skier.speedKmh || 0) > 1.5);
@@ -388,6 +394,7 @@ export class FirstPersonView {
     this.snow?.dispose();
     this.start?.dispose();
     this.crowd?.dispose();
+    this.otherSkiers?.dispose();
     this.tracks?.dispose();
     if (this.onResize) window.removeEventListener('resize', this.onResize);
     this.world?.dispose();
