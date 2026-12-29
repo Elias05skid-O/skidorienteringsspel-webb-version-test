@@ -36,7 +36,7 @@ export const Msg = Object.freeze({
  * How the leader set up the race: with gadgets or not, the game speed (a key of GAME_SPEEDS) and whether the
  * map is mirrored.
  */
-export const DEFAULT_SETTINGS = Object.freeze({ gadgets: false, speed: 'normal', mirror: false });
+export const DEFAULT_SETTINGS = Object.freeze({ gadgets: false, speed: 'normal', mirror: false, view3d: false });
 
 /** What else the leader says at the start: { gadgetControls: [control indexes], spares: [{ x, y }] }. */
 export function cleanStartInfo(data) {
@@ -55,6 +55,8 @@ export function cleanSettings(data) {
     gadgets: given.gadgets === true,
     speed: Object.hasOwn(GAME_SPEEDS, given.speed) ? given.speed : DEFAULT_SETTINGS.speed,
     mirror: given.mirror === true,
+    // Everyone in 3D (first person), as the leader chose; else the map from above.
+    view3d: given.view3d === true,
   };
 }
 

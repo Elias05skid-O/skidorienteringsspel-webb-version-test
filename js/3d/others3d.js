@@ -9,10 +9,14 @@ const SHOWN_METERS = 160;
 const FOLLOW_SECONDS = 0.18;
 
 export class OtherSkiers {
-  /** heightAt(x, y): the ground's height at a point on the map (pixels); m: meters per pixel. */
-  constructor(scene, heightAt, m) {
+  /**
+   * heightAt(x, y): the ground's height at a point on the map (pixels); m: meters per pixel; trailUnder(x, y):
+   * the trail there (its key: wide, narrow, ...), for how they ski.
+   */
+  constructor(scene, heightAt, m, trailUnder = null) {
     this.scene = scene;
     this.heightAt = heightAt;
+    this.trailUnder = trailUnder;
     this.m = m;
     this.figures = new Map();
     this.shared = null;
@@ -59,7 +63,7 @@ export class OtherSkiers {
       const grade = (ahead - ground) / 3;
       figure.root.position.set(x, ground, z);
       figure.root.rotation.y = -figure.heading;
-      pose(figure, seconds, figure.kmh, grade);
+      pose(figure, seconds, figure.kmh, grade, this.trailUnder?.(figure.at.x, figure.at.y)?.key ?? 'none');
     }
     for (const [key, figure] of this.figures) {
       if (seen.has(key)) continue;
@@ -161,10 +165,17 @@ function bibPicture(color, label) {
   g.fillStyle = '#f4f4f2';
   g.fillRect(24, 30, 80, 70);
   g.fillStyle = '#111';
-  g.font = 'bold 56px sans-serif';
+  // The number or the name, as large as fits on the bib.
+  const text = String(label).slice(0, 12);
+  let size = 56;
+  g.font = `bold ${size}px sans-serif`;
+  while (size > 14 && g.measureText(text).width > 74) {
+    size -= 2;
+    g.font = `bold ${size}px sans-serif`;
+  }
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText(String(label), 64, 67);
+  g.fillText(text, 64, 67);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
@@ -263,21 +274,31 @@ function makeFigure(parts, color, label) {
 }
 
 /**
- * The pose for the speed and the slope: standing; the diagonal stride (legs and arms in turn, the faster the
- * longer), double poling on the flat at speed, the tuck down steep hills.
+ * The pose for the speed, the slope and the trail: standing; skating (V2: a push with both poles on each skate)
+ * on the wide trails and up hills; double poling elsewhere; the tuck down steep hills. (No diagonal stride.)
  */
-function pose(figure, seconds, kmh, grade) {
+function pose(figure, seconds, kmh, grade, trail) {
   const speed = kmh / 3.6;
-  const tuck = kmh > 18 && grade < -0.06;
-  const doublePole = !tuck && kmh > 14 && grade < 0.03;
-  // A stride is some 2.5 m; double poling a little longer.
-  figure.phase = (figure.phase + seconds * speed / (doublePole ? 3.2 : 2.5)) % 1;
-  const a = figure.phase * Math.PI * 2;
   const moving = Math.min(1, speed / 2);
+  const tuck = kmh > 18 && grade < -0.06;
+  const skate = !tuck && moving > 0.2 && (trail === 'wide' || grade > 0.03);
+  // A skating cycle (two skates) is some 8 m; a double pole some 3.2 m.
+  figure.phase = (figure.phase + seconds * speed / (skate ? 8 : 3.2)) % 1;
+  const a = figure.phase * Math.PI * 2;
   const [left, right] = figure.legs;
-  const [leftArm, rightArm] = figure.arms;
-  // The skis level (the turns of the joints above them undone at the ankle).
-  const level = (leg) => { leg.ankle.rotation.x = -(leg.hip.rotation.x + leg.knee.rotation.x) - figure.hips.rotation.x; };
+  for (const leg of figure.legs) { leg.hip.rotation.z = 0; leg.ankle.rotation.y = 0; leg.ankle.rotation.z = 0; }
+  figure.hips.position.x = 0;
+  figure.body.rotation.z = 0;
+  // Both poles together: up in front, then a push down and back (push: 0 to 1), the body folding over them.
+  const poles = (push, lean) => {
+    figure.body.rotation.x = -(lean + push * 0.5 * moving);
+    for (const arm of figure.arms) {
+      arm.shoulder.rotation.set(0.9 + 0.5 * moving - push * 1.4 * moving, 0, 0);
+      arm.elbow.rotation.x = 0.45 - push * 0.3;
+      // Planted near upright, pushed back.
+      arm.poleAim = -0.15 - push * 0.85 * moving;
+    }
+  };
   if (tuck) {
     figure.body.rotation.x = -1.1;
     figure.hips.position.y = 0.66;
@@ -288,42 +309,34 @@ function pose(figure, seconds, kmh, grade) {
       // The poles under the arms, back along the body.
       arm.poleAim = -1.75;
     }
-  } else if (doublePole) {
-    // Both arms together: up in front, then a push down and back, the body folding over them.
-    const push = Math.max(0, Math.sin(a));
-    figure.body.rotation.x = -(0.25 + push * 0.55);
+  } else if (skate) {
+    // The weight from ski to ski: the free leg pushes out to its side, its ski's tip turned out (the V); a pole
+    // push with each skate.
+    const s = Math.sin(a);
+    figure.hips.position.x = s * 0.12 * moving;
+    figure.hips.position.y = 0.86;
+    figure.body.rotation.z = -s * 0.1 * moving;
+    left.hip.rotation.z = -(0.08 + 0.32 * Math.max(0, s)) * moving;
+    right.hip.rotation.z = (0.08 + 0.32 * Math.max(0, -s)) * moving;
+    for (const [leg, side, load] of [[left, -1, Math.max(0, -s)], [right, 1, Math.max(0, s)]]) {
+      leg.hip.rotation.x = 0.3 + load * 0.15;
+      leg.knee.rotation.x = -0.45 - load * 0.25;
+      leg.ankle.rotation.y = -side * 0.2 * moving;
+      leg.ankle.rotation.z = -leg.hip.rotation.z;
+    }
+    poles(Math.max(0, Math.sin(a * 2)), 0.3 + Math.max(0, grade) * 1.2);
+  } else {
+    const push = moving > 0.2 ? Math.max(0, Math.sin(a)) : 0;
     figure.hips.position.y = 0.92 - push * 0.08;
     for (const leg of figure.legs) { leg.hip.rotation.x = 0.15 + push * 0.2; leg.knee.rotation.x = -0.3 - push * 0.3; }
-    for (const arm of figure.arms) {
-      arm.shoulder.rotation.set(1.4 * Math.cos(a) * 0.5 + 0.6 - push * 0.9, 0, 0);
-      arm.elbow.rotation.x = 0.4;
-      // Planted near upright, pushed back.
-      arm.poleAim = -0.2 - push * 0.8;
-    }
-  } else {
-    // The diagonal stride: one leg forward as the other kicks back, the arm opposite with it.
-    const swing = Math.sin(a) * 0.55 * moving;
-    figure.body.rotation.x = -(0.18 + 0.25 * moving + Math.max(0, grade) * 1.5);
-    figure.hips.position.y = 0.92 - 0.04 * moving;
-    left.hip.rotation.x = 0.1 + swing;
-    right.hip.rotation.x = 0.1 - swing;
-    left.knee.rotation.x = -0.25 - Math.max(0, -swing) * 0.6;
-    right.knee.rotation.x = -0.25 - Math.max(0, swing) * 0.6;
-    leftArm.shoulder.rotation.set(0.2 - swing * 1.5, 0, 0);
-    rightArm.shoulder.rotation.set(0.2 + swing * 1.5, 0, 0);
-    for (const arm of figure.arms) {
-      arm.elbow.rotation.x = 0.35;
-      // Planted near upright with the arm forward, trailing behind as it goes back.
-      arm.poleAim = -0.55 + (arm.shoulder.rotation.x - 0.2) * 0.35;
-    }
+    poles(push, 0.12 + 0.13 * moving);
   }
-  // Each pole at its angle from upright (the turns of the body and the arm above it undone).
+  // The arms a little out from the body.
+  figure.arms[0].shoulder.rotation.z = -0.12;
+  figure.arms[1].shoulder.rotation.z = 0.12;
+  // The skis level (the turns of the joints above them undone at the ankle), each pole at its angle from upright.
+  for (const leg of figure.legs) leg.ankle.rotation.x = -(leg.hip.rotation.x + leg.knee.rotation.x);
   for (const arm of figure.arms) {
     arm.pole.rotation.x = arm.poleAim - figure.body.rotation.x - arm.shoulder.rotation.x - arm.elbow.rotation.x;
   }
-  // The arms a little out from the body; the hips under it.
-  leftArm.shoulder.rotation.z = -0.12;
-  rightArm.shoulder.rotation.z = 0.12;
-  figure.hips.rotation.x = 0;
-  for (const leg of figure.legs) level(leg);
 }

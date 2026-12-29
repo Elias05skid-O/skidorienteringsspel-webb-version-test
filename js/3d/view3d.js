@@ -69,7 +69,8 @@ export class FirstPersonView {
       this.sounds.wake();
       if (e.code === 'KeyK' && !e.repeat) this.lifted = !this.lifted;
       // G: the world as a wireframe (its triangles), and back.
-      if (e.code === 'KeyG' && !e.repeat && this.scene) this.wireframe(!this.scene.overrideMaterial);
+      // (Not against others: there G uses a gadget.)
+      if (e.code === 'KeyG' && !e.repeat && this.scene && !this.race.options.managed) this.wireframe(!this.scene.overrideMaterial);
     };
     this.onTouch = () => this.sounds.wake();
     window.addEventListener('keydown', this.onKey);
@@ -329,7 +330,7 @@ export class FirstPersonView {
     this.crowd.update(realSeconds, this.camera.position);
     // The other players, as whole skiers: made only when there are any.
     if (race.others?.length || this.otherSkiers) {
-      this.otherSkiers ??= new OtherSkiers(this.scene, this.world.heightAt, m);
+      this.otherSkiers ??= new OtherSkiers(this.scene, this.world.heightAt, m, this.world.trailUnder);
       this.otherSkiers.update(realSeconds, race.others, this.camera.position);
     }
     if (!race.fp && this.tracks.count) this.tracks.clear();

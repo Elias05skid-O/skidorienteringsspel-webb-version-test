@@ -34,7 +34,7 @@ function startName() {
 function settingsText(settings) {
   if (settings.daily) return 'Dagens bana – samma för alla: utan prylar och boost, normal fart, vanlig karta, inga motionärer';
   return [settings.gadgets ? 'Med prylar och boost' : 'Utan prylar', `${gameSpeed(settings.speed).name} fart`,
-    ...(settings.mirror ? ['Spegelvänd karta'] : [])].join(' · ');
+    ...(settings.mirror ? ['Spegelvänd karta'] : []), ...(settings.view3d ? ['3D'] : [])].join(' · ');
 }
 
 /**

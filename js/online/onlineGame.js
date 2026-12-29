@@ -121,7 +121,9 @@ class OnlineGame {
       spares: this.spares,
       speedFactor: gameSpeed(this.settings.speed).factor,
       fair: this.settings.daily,
-      dodgeKey: isTouchDevice() ? null : 'K',
+      // In 3D, K lifts the map (view3d.js): there L slips past and pushes.
+      dodgeKey: isTouchDevice() ? null : this.settings.view3d ? 'L' : 'K',
+      firstPerson: !!this.settings.view3d,
       // Dagens bana: the time goes on the topplista if it is this player's best (signed in on this device).
       ...(this.settings.daily ? { record: true, onFinish: (run) => saveDailyRun(course, run) } : {}),
       trailOverride: (at, trail) => this.trailAt(at, trail),
@@ -307,7 +309,7 @@ class OnlineGame {
     this.onKey = (e) => {
       if (e.code === 'KeyB') this.useBoost();
       else if (e.code === 'KeyG') this.useGadget();
-      else if (e.code === 'KeyK') this.tapPush();
+      else if (e.code === (this.settings.view3d ? 'KeyL' : 'KeyK')) this.tapPush();
     };
     window.addEventListener('keydown', this.onKey);
     let last = performance.now();
@@ -395,7 +397,7 @@ class OnlineGame {
       press();
     });
     this.onKey = (e) => {
-      if (e.code === 'KeyK') press();
+      if (e.code === (this.settings.view3d ? 'KeyL' : 'KeyK')) press();
     };
     window.addEventListener('keydown', this.onKey);
     this.gadgetTimer = setInterval(() => {

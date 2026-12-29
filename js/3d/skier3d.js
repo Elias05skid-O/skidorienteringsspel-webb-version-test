@@ -1,5 +1,5 @@
 // What the skier sees of themself: the skis, the poles and the arms (the game's own design), moving as one skis. On a wide trail one
-// skates and double poles (V2), on a narrow trail double poles, off the trails walks with a diagonal stride, fast
+// skates and double poles (V2), elsewhere double poles (never the diagonal stride), fast
 // downhill tucks, and standing still holds the poles. Drawn in the eyes' own space (as games draw a player's
 // hands), a little nearer than true, so the ski tips show above the map holder.
 import * as THREE from '../vendor/three.min.js';
@@ -89,7 +89,7 @@ export class SkierRig {
       : speed < 1 ? Style.STAND
       : state.grade < -6 && speed > 22 ? Style.TUCK
         : state.trail === 'wide' ? Style.SKATE
-          : state.trail === 'narrow' ? Style.DOUBLE_POLE : Style.DIAGONAL;
+          : Style.DOUBLE_POLE;
     // Faster: quicker strokes.
     const share = Math.min(1, speed / 25);
     const rate = style === Style.DIAGONAL ? 0.7 + 0.5 * share : 0.55 + 0.45 * share;

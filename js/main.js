@@ -174,8 +174,8 @@ async function showRemote(options = {}) {
       // Changing the course of a room: the list opens at the room's course and settings, to change from there.
       if (currentId) chosen.pendingId = currentId;
       if (settings) {
-        const { gadgets, speed, mirror } = settings;
-        roomChoice.settings = { gadgets, speed, mirror };
+        const { gadgets, speed, mirror, view3d = false } = settings;
+        roomChoice.settings = { gadgets, speed, mirror, view3d };
       }
       showCourses('room');
     },
@@ -575,7 +575,7 @@ async function showCourses(kind) {
   }
 
   /** The rows of buttons for gadgets, game speed and mirrored map. */
-  function settingsRows() {
+  function settingsRows(room = false) {
     return `
       <div class="gadget-choice" data-setting="gadgets">
         <button class="btn" data-value="false"><b>Utan prylar</b><small>bara åkning</small></button>
@@ -587,7 +587,11 @@ async function showCourses(kind) {
       <div class="gadget-choice" data-setting="mirror">
         <button class="btn" data-value="false"><b>Vanlig karta</b><small>som den är</small></button>
         <button class="btn" data-value="true"><b>Spegelvänd</b><small>vänster blir höger</small></button>
-      </div>`;
+      </div>${room && IS_TEST ? `
+      <div class="gadget-choice" data-setting="view3d">
+        <button class="btn" data-value="false"><b>2D</b><small>kartan ovanifrån</small></button>
+        <button class="btn" data-value="true"><b>3D</b><small>alla åker i förstaperson och ser varandra</small></button>
+      </div>` : ''}`;
   }
 
   /** Each setting is a row of buttons; the chosen one is marked. get/set: the settings now, and new ones. */
@@ -610,7 +614,7 @@ async function showCourses(kind) {
   }
 
   function buildRoomButton(area) {
-    area.innerHTML = `${settingsRows()}
+    area.innerHTML = `${settingsRows(true)}
       <button class="btn primary wide mode" data-start="room">
         <b>${escapeHtml(roomChoice.buttonText)}</b><small>fri åkning, alla med samma fart</small></button>`;
     bindSettings(area, () => roomChoice.settings, (settings) => { roomChoice.settings = settings; });
