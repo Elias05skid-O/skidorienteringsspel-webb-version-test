@@ -17,6 +17,7 @@ import { RaceProgress } from './raceProgress.js';
 import { TrailFollower, Turn, Stop, angleBetween } from './trailFollower.js';
 import { TrailRoutes } from './trailRoutes.js';
 import { TrailType } from './course.js';
+import { placeNumbers } from './numberPlaces.js';
 import { KeyboardErg, ErgAverage, NO_READING, ErgState, bluetooth } from './erg.js';
 import { formatTime, paceText, escapeHtml } from './format.js';
 import { STANDARD_PROFILE, profileFactor } from './profile.js';
@@ -2430,15 +2431,21 @@ class Race {
     const { controls, controlRadius } = this.layout;
     g.font = 'bold 15px system-ui, sans-serif';
     g.textBaseline = 'top';
-    const offset = controlRadius * this.cameraZoom * 0.75;
+    // Where each number goes: of eight places round its circle, the one over the fewest trails and clear of the
+    // legs (ISSkiOM: the numbers must not hide trails or their junctions); worked out again only when the zoom
+    // changes much.
+    const zoomStep = Math.round(Math.log2(Math.max(0.01, this.cameraZoom)) * 3);
+    if (!this.numberPlaces || this.numberPlaces.zoomStep !== zoomStep || this.numberPlaces.layout !== this.layout) {
+      this.numberPlaces = { zoomStep, layout: this.layout, at: placeNumbers(this.course, this.layout, 26 / this.cameraZoom) };
+    }
     controls.forEach((c, i) => {
       if (i < from || i >= to) return;
       const text = String(i + 1);
       const w = g.measureText(text).width + 8;
       const h = 19;
-      const on = this.mapToScreen(c);
-      const x = Math.round(on.x + offset);
-      const y = Math.round(on.y + offset);
+      const on = this.mapToScreen(this.numberPlaces.at[i]);
+      const x = Math.round(on.x - w / 2);
+      const y = Math.round(on.y - h / 2);
       g.fillStyle = 'white';
       roundRect(g, x, y, w, h, 4);
       g.fill();
@@ -2730,3 +2737,4 @@ function seedOf(text) {
   for (let i = 0; i < String(text).length; i++) h = Math.imul(h ^ String(text).charCodeAt(i), 16777619);
   return h >>> 0;
 }
+

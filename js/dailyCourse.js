@@ -11,6 +11,7 @@
 // on that course's map, such as a map with no course of its own: mapOnly in the catalog).
 import { loadCatalog, loadCourse, TrailType } from './course.js';
 import { isOnline, dailyPin, pinDaily } from './topplista.js';
+import { placeNumbers } from './numberPlaces.js';
 
 /**
  * The kinds of course, measured on the real races in the game (2025–2026, 28 courses):
@@ -1225,9 +1226,14 @@ export function drawPreview(course, canvas, width = 800, allParts = false) {
   g.font = `bold ${Math.round(Math.max(r * 1.4, 22 / scale))}px system-ui, sans-serif`;
   g.textAlign = 'left';
   g.textBaseline = 'bottom';
+  // Each number where it hides the fewest trails and no legs (numberPlaces.js).
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const size = Math.max(r * 1.4, 22 / scale) * 1.3;
+  const places = placeNumbers(course, { ...course.layout, controlRadius: shown }, size);
   controls.forEach((p, i) => {
     g.globalAlpha = alphaFor(i + 1);
-    g.fillText(String(i + 1), p.x + shown * 0.8, p.y - shown * 0.8);
+    g.fillText(String(i + 1), places[i].x, places[i].y);
   });
   g.globalAlpha = 1;
 }
