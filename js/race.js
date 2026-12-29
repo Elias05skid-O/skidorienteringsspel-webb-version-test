@@ -1405,6 +1405,13 @@ class Race {
     // (In a skid the skis are parallel, on their edges, not in a plough.)
     this.braking = braking && !skidding;
     this.skidding = skidding;
+    // Out of a skid (space let go): on the way the skis point, at once, and turning no faster than usual (no
+    // kick on round the way one skidded).
+    if (fp.skidded && !skidding) {
+      fp.move = this.lookHeading;
+      fp.rate = Math.max(-FP_TURN_RATE, Math.min(FP_TURN_RATE, fp.rate)) * 0.5;
+    }
+    fp.skidded = skidding;
     const rateGoal = turning * (skidding ? SKID_TURN_RATE : FP_TURN_RATE);
     fp.rate += (rateGoal - fp.rate) * (1 - Math.exp(-real / (skidding ? 0.1 : FP_TURN_EASE)));
     this.lookHeading += fp.rate * real;
