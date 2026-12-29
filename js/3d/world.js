@@ -1978,28 +1978,60 @@ function bannerTexture(text, keep) {
 function courseMarks(course, heightAt, m, keep) {
   const group = new THREE.Group();
   const { start, finish, controls } = course.layout;
-  // The flag: three squares in a triangle, each half white and half orange (drawn as a texture).
-  const flagCanvas = document.createElement('canvas');
-  flagCanvas.width = 64;
-  flagCanvas.height = 64;
-  const fg = flagCanvas.getContext('2d');
-  fg.fillStyle = '#fff';
-  fg.fillRect(0, 0, 64, 64);
-  fg.fillStyle = '#f26a1b';
-  fg.beginPath();
-  fg.moveTo(64, 0);
-  fg.lineTo(64, 64);
-  fg.lineTo(0, 64);
-  fg.closePath();
-  fg.fill();
-  const flagTexture = keep(new THREE.CanvasTexture(flagCanvas));
-  flagTexture.colorSpace = THREE.SRGBColorSpace;
-  const flagMaterial = keep(new THREE.MeshLambertMaterial({ map: flagTexture, side: THREE.DoubleSide }));
+  // The flag (IOF: three squares of 30 cm in a prism, each cut corner to corner, white above and orange below),
+  // of woven cloth, with the control's code in black on the white (the courses have no codes of their own: 31,
+  // 32, ... in the course's order, as the plate on the unit).
+  const flagMaterialFor = (code) => {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#f7f7f4';
+    g.fillRect(0, 0, size, size);
+    g.fillStyle = '#ef6a1d';
+    g.beginPath();
+    g.moveTo(size, 0);
+    g.lineTo(size, size);
+    g.lineTo(0, size);
+    g.closePath();
+    g.fill();
+    // The weave: fine threads across and down, a little darker and lighter.
+    for (let k = 0; k < size; k += 2) {
+      g.fillStyle = k % 4 ? 'rgba(0, 0, 0, 0.035)' : 'rgba(255, 255, 255, 0.05)';
+      g.fillRect(0, k, size, 1);
+      g.fillRect(k, 0, 1, size);
+    }
+    // The hem round the edge.
+    g.strokeStyle = 'rgba(0, 0, 0, 0.12)';
+    g.lineWidth = 4;
+    g.strokeRect(2, 2, size - 4, size - 4);
+    g.fillStyle = '#1a1a1a';
+    g.font = `bold ${Math.round(size * 0.3)}px sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(String(code), size * 0.32, size * 0.3);
+    const texture = keep(new THREE.CanvasTexture(canvas));
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 8;
+    return keep(new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide }));
+  };
   const made = madeMaterials(keep);
   const poleMaterial = made.aluminium;
   // A ski-O control: the flag (a prism of three orange and white squares) hung on a stand beside the trail, the
   // punching unit (orange, with its red light) on a stake, and a plate with the control's number, as at a race.
-  const flagGeometry = keep(new THREE.PlaneGeometry(0.4, 0.4));
+  // Cloth: bellied out a little, its lower edge hanging in a curve.
+  const flagGeometry = keep(new THREE.PlaneGeometry(0.3, 0.3, 6, 6));
+  {
+    const p = flagGeometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const u = p.getX(i) / 0.3 + 0.5;
+      const v = p.getY(i) / 0.3 + 0.5;
+      p.setZ(i, Math.sin(u * Math.PI) * 0.018 * (0.4 + 0.6 * (1 - v)));
+      p.setY(i, p.getY(i) - Math.sin(u * Math.PI) * 0.01 * (1 - v));
+    }
+    flagGeometry.computeVertexNormals();
+  }
   const poleGeometry = keep(new THREE.CylinderGeometry(0.02, 0.025, 1.6, 10));
   const armGeometry = keep(new THREE.CylinderGeometry(0.012, 0.012, 0.45, 8));
   // The punching unit: a rounded orange box, with the hole for the chip in black.
@@ -2013,6 +2045,8 @@ function courseMarks(course, heightAt, m, keep) {
   const stakeGeometry = keep(new THREE.CylinderGeometry(0.018, 0.018, 1.1, 6));
   const plateGeometry = keep(new THREE.PlaneGeometry(0.16, 0.11));
   controls.forEach((p, index) => {
+    const code = 31 + index;
+    const flagMaterial = flagMaterialFor(code);
     const stand = new THREE.Group();
     const pole = new THREE.Mesh(poleGeometry, poleMaterial);
     pole.position.y = 0.8;
@@ -2028,7 +2062,7 @@ function courseMarks(course, heightAt, m, keep) {
     for (let k = 0; k < 3; k++) {
       const flag = new THREE.Mesh(flagGeometry, flagMaterial);
       const angle = (k / 3) * Math.PI * 2;
-      flag.position.set(0.4 + Math.sin(angle) * 0.115, 1.3, Math.cos(angle) * 0.115);
+      flag.position.set(0.38 + Math.sin(angle) * 0.087, 1.38, Math.cos(angle) * 0.087);
       flag.rotation.y = angle;
       stand.add(flag);
     }
@@ -2039,7 +2073,7 @@ function courseMarks(course, heightAt, m, keep) {
     unit.position.set(-0.6, 1.15, 0);
     const light = new THREE.Mesh(lightGeometry, lightMaterial);
     light.position.set(-0.6, 1.2, 0.03);
-    const plateMaterial = keep(new THREE.MeshLambertMaterial({ map: keep(numberTexture(String(index + 1))),
+    const plateMaterial = keep(new THREE.MeshLambertMaterial({ map: keep(numberTexture(String(code))),
       side: THREE.DoubleSide }));
     const plate = new THREE.Mesh(plateGeometry, plateMaterial);
     plate.position.set(-0.6, 0.98, 0.03);
