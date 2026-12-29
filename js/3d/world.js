@@ -1118,7 +1118,8 @@ function treeGeometry(kind, keep, variant = 0) {
   if (kind === 'pine') {
     trunk(0.86, 0.022, ATLAS.bark);
     // The upper trunk orange, as a pine's.
-    const tufts = 13 + Math.floor(random() * 4);
+    // As full as it looks far off (where its picture is of it turned round, see bakeFarTrees).
+    const tufts = 20 + Math.floor(random() * 5);
     for (let k = 0; k < tufts; k++) {
       const y = 0.6 + random() * 0.36;
       const a = random() * Math.PI * 2;
@@ -1136,8 +1137,10 @@ function treeGeometry(kind, keep, variant = 0) {
     }
   } else {
     trunk(0.95, 0.03, ATLAS.bark);
-    const tiers = 8 + (variant === 2 ? 1 : 0);
-    const perTier = 4;
+    // Full as it looks far off (where its picture is of it turned round, see bakeFarTrees): many whorls, five
+    // branches in each.
+    const tiers = 10 + (variant === 2 ? 1 : 0);
+    const perTier = 5;
     let turn = random() * Math.PI * 2;
     for (let t = 0; t < tiers; t++) {
       const h = t / tiers;
@@ -1298,12 +1301,12 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
       renderer.setRenderTarget(target);
       renderer.setClearColor(0x2a3a2c, 0);
       renderer.clear();
-      // The tree turned round, five times over in the one picture: from any one side some branches point at the
+      // The tree turned a little, twice over in the one picture: from any one side some branches point at the
       // eye and show as thin lines; walked past, a tree shows its branches all round.
       const autoClear = renderer.autoClear;
       renderer.autoClear = false;
-      for (let k = 0; k < 5; k++) {
-        mesh.rotation.y = k * Math.PI * 2 / 5;
+      for (let k = 0; k < 2; k++) {
+        mesh.rotation.y = k * Math.PI / 6;
         renderer.render(scene, camera);
       }
       renderer.autoClear = autoClear;
