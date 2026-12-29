@@ -72,7 +72,16 @@ export class FirstPersonView {
       // (Not against others: there G uses a gadget.)
       if (e.code === 'KeyG' && !e.repeat && this.scene && !this.race.options.managed) this.wireframe(!this.scene.overrideMaterial);
     };
-    this.onTouch = () => this.sounds.wake();
+    // On a touch screen a tap on the map in its holder (at the bottom, in the middle) lifts it up to read, as K;
+    // lifted, a tap anywhere (not on a button) puts it down.
+    this.onTouch = (e) => {
+      this.sounds.wake();
+      if (e.pointerType === 'mouse' || e.target?.closest?.('button, .stick, .touch-controls, .corner-menu, .gadget-bar, .watch-bar, .splits, .info')) return;
+      const box = this.canvas.getBoundingClientRect();
+      const x = (e.clientX - box.left) / box.width;
+      const y = (e.clientY - box.top) / box.height;
+      if (this.lifted || (y > 0.62 && Math.abs(x - 0.5) < 0.2)) this.lifted = !this.lifted;
+    };
     window.addEventListener('keydown', this.onKey);
     window.addEventListener('pointerdown', this.onTouch);
     // Built a moment later, so the note is on the screen while the world is made.
@@ -154,7 +163,9 @@ export class FirstPersonView {
     this.resize();
     this.onResize = () => this.resize();
     window.addEventListener('resize', this.onResize);
-    this.hint.textContent = this.race.followTrails
+    this.hint.textContent = this.race.touch
+      ? 'Spaken: åk och sväng  ·  Broms (+ spaken åt sidan: sladd)  ·  tryck på kartan: läs den  ·  Vänd · Spår · Göm'
+      : this.race.followTrails
       ? '↑ åk  ·  mellanslag bromsa  ·  tryck ← → välj väg  ·  håll ← → gena  ·  ↓ vänd  ·  K läs kartan  ·  P dölj dig'
       : '↑ åk  ·  ← → styr  ·  mellanslag + ← → sladd  ·  ↓ vänd  ·  K läs kartan  ·  P dölj dig  ·  T följ spåren';
     this.hintUntil = performance.now() + 8000;

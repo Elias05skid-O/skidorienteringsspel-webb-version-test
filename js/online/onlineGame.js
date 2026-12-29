@@ -165,7 +165,7 @@ class OnlineGame {
     this.countdownTimer = setInterval(() => {
       const left = (startAt - performance.now()) / 1000;
       if (left <= 0) {
-        this.race.go();
+        this.race.go(-left);
         this.racingSince = performance.now();
         this.banner.textContent = 'KÖR!';
         clearInterval(this.countdownTimer);

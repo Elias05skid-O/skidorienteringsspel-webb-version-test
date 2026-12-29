@@ -7,6 +7,13 @@
 
 /** A trail shorter than this (m) between two crossings is too short to measure: it takes its kind from those round it. */
 const SHORT_TRAIL_METERS = 15;
+/**
+ * A trail shorter than this (m) that goes straight on into the same kind of trail at both ends, of another kind
+ * itself, is that kind too (a bit of a dashed line no longer than a few dashes, or measured over a crossing).
+ */
+const ODD_TRAIL_METERS = 60;
+/** Straight on: the two ways out of a crossing at least this near opposite (cosine). */
+const STRAIGHT_ON = 0.85;
 /** A line green along this share of its middle (or more) is solid, not dashed. */
 const SOLID_SHARE = 0.95;
 /** … on a trail at least this long (m). */
@@ -24,15 +31,19 @@ export function readTrailKinds(rgba, width, height, graph, metersPerPixel, types
   const measured = edges.map((edge) => measure(rgba, width, height, edge.points));
   // Solid only counts on a trail long enough to have shown its dashes (a short bit may lie on one dash).
   measured.forEach((m, k) => { if (m && edges[k].length * metersPerPixel < SOLID_MIN_METERS) m.solid = false; });
-  // With trustTypes (a trail picture from the OCAD file's symbols) wide and narrow are as the picture says, but
-  // a solid green line is always wide and the snowmobile tracks are read from the map.
-  const split = trustTypes ? null : thicknessSplit(measured, edges);
-  let kinds = measured.map((m) => {
+  // With trustTypes (a trail picture from the OCAD file's symbols: 801 and 802 wide, 803 and 804 narrow) narrow
+  // is as the picture says. Of its wide ones only the very wide (801, more than 3 m: one skates there) are wide:
+  // the "wide" 802 (1.5 to 3 m) is a thinner line on the map, and is skied as a narrow trail. They are told apart
+  // by thickness, as on the other maps, among the picture's wide trails. The snowmobile tracks are read from the
+  // map. (Not a solid line as wide: the narrow 803 is dashed, and a bit of it between two crossings, no longer
+  // than a dash, looks solid.)
+  const pictureWide = trustTypes ? edges.map((edge) => pictureVote(types, width, edge.points) > 0) : null;
+  const split = trustTypes ? thicknessSplit(measured.map((m, k) => (pictureWide[k] ? m : null)), edges)
+    : thicknessSplit(measured, edges);
+  let kinds = measured.map((m, k) => {
     if (!m) return null;
     if (m.scooter) return 'scooter';
-    // There a solid green line, however thick it is drawn, is a wide trail (one skates on it); dashed ones go as
-    // the picture says.
-    if (trustTypes) return m.solid ? 'wide' : null;
+    if (trustTypes) return pictureWide[k] && split != null ? (m.thickness > split ? 'wide' : 'narrow') : null;
     if (split == null) return null;
     return m.thickness > split ? 'wide' : 'narrow';
   });
@@ -40,16 +51,23 @@ export function readTrailKinds(rgba, width, height, graph, metersPerPixel, types
   // Not measured: as most of the trail picture under the trail says.
   kinds = kinds.map((kind, k) => {
     if (kind) return kind;
-    let votes = 0;
-    for (const p of edges[k].points) {
-      const t = types[Math.round(p.y) * width + Math.round(p.x)];
-      if (t === 2) votes++;
-      else if (t === 1) votes--;
-    }
+    const votes = pictureVote(types, width, edges[k].points);
     return votes > 0 ? 'wide' : votes < 0 ? 'narrow' : null;
   });
+  kinds = settleOdd(kinds, graph, metersPerPixel);
   const { types: painted, scooter } = paint(types, width, height, edges, kinds, metersPerPixel);
   return { kinds, types: painted, scooter };
+}
+
+/** How the trail picture under a line votes: more wide (2) than narrow (1) pixels positive, fewer negative. */
+function pictureVote(types, width, points) {
+  let votes = 0;
+  for (const p of points) {
+    const t = types[Math.round(p.y) * width + Math.round(p.x)];
+    if (t === 2) votes++;
+    else if (t === 1) votes--;
+  }
+  return votes;
 }
 
 /** Is a pixel trail green (the dark, strong green of trail lines; not the pale green of forest)? */
@@ -62,7 +80,7 @@ function isTrailGreen(rgba, i) {
  * over gaps of a few pixels, so a line drawn double counts whole), and how often it is hollow (white inside, with
  * green on both sides: the white dashes of a snowmobile track). Null if too little of it was seen.
  */
-function measure(rgba, width, height, pts) {
+export function measure(rgba, width, height, pts) {
   const green = (x, y) => {
     x = Math.round(x); y = Math.round(y);
     if (x < 0 || y < 0 || x >= width || y >= height) return false;
@@ -237,6 +255,42 @@ function settleShort(kinds, graph, m) {
       if (best) out[k] = best.kind;
     });
   }
+  return out;
+}
+
+/**
+ * A short trail of another kind than the trails it goes straight on into at both ends, those two of one kind:
+ * it takes their kind (see ODD_TRAIL_METERS). Judged by the kinds as they were, so nothing spreads.
+ */
+function settleOdd(kinds, graph, m) {
+  const out = [...kinds];
+  const way = (e, atStart) => {
+    const pts = e.points;
+    const n = Math.min(pts.length - 1, Math.max(1, Math.round(8 / m)));
+    const a = atStart ? pts[0] : pts[pts.length - 1];
+    const b = atStart ? pts[n] : pts[pts.length - 1 - n];
+    const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+  };
+  const straightOn = (k, node, atStart) => {
+    const mine = way(graph.edges[k], atStart);
+    let best = null;
+    for (const j of graph.edgesAt(node)) {
+      if (j === k) continue;
+      const other = graph.edges[j];
+      const theirs = way(other, other.from === node);
+      const straight = -(mine.x * theirs.x + mine.y * theirs.y);
+      if (!best || straight > best.straight) best = { straight, j };
+    }
+    return best && best.straight > STRAIGHT_ON ? best.j : null;
+  };
+  graph.edges.forEach((e, k) => {
+    if (kinds[k] == null || e.points.length * m >= ODD_TRAIL_METERS) return;
+    const a = straightOn(k, e.from, true);
+    const b = straightOn(k, e.to, false);
+    if (a == null || b == null || a === b || kinds[a] == null || kinds[a] !== kinds[b]) return;
+    out[k] = kinds[a];
+  });
   return out;
 }
 

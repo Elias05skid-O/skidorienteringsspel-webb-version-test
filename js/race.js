@@ -64,6 +64,11 @@ const DEFAULT_TEMPO_INDEX = 2;
  */
 const FIRST_PERSON_TEMPO = 2.14;
 const MAX_FRAME_SECONDS = 0.1;
+/**
+ * Against others, at most this much (real seconds) of a stall (a slow phone, the 3D world being made) is skied
+ * afterwards, so its clock and its skier keep up with the others'.
+ */
+const MAX_CATCH_UP_SECONDS = 5;
 const START_TRAIL_DISTANCE = 60;
 /** A control or finish off the trails is taken this much (pixels) further away than the nearest trail. */
 const OFF_TRAIL_MARGIN = 2;
@@ -518,6 +523,17 @@ class Race {
     if (this.erg) {
       parts.push('<button class="btn big go" data-touch="pull">Drag</button>');
     }
+    // In 3D the keys' and the pad's other buttons too (the stick steers and goes): Broms held (with the stick to
+    // the side: a skid), Vänd, Karta (read it: a tap on the map does the same), Spår (follow the trails), Göm.
+    if (this.firstPerson) {
+      parts.push(`<button class="btn fp-brake" data-touch="brake">Broms</button>
+      <div class="fp-buttons">
+        <button class="btn" data-touch="back">Vänd</button>
+        <button class="btn" data-touch="map">Karta</button>
+        <button class="btn" data-touch="trails">Spår</button>
+        <button class="btn" data-touch="hide">Göm</button>
+      </div>`);
+    }
     // Against others everyone has the same speed: no Fart button.
     if (!this.erg && !this.managed && !this.competition) {
       parts.push(`<div class="stepper"><span>Fart</span><button class="btn" data-touch="effort-">−</button>
@@ -534,9 +550,22 @@ class Race {
           case 'pull': this.stopOrGo(); break;
           case 'effort-': this.changeEffort(-EFFORT_STEP); break;
           case 'effort+': this.changeEffort(EFFORT_STEP); break;
+          case 'brake': this.touchBrake = true; break;
+          case 'back': this.touchBack = true; break;
+          case 'map': if (this.view3d) this.view3d.lifted = !this.view3d.lifted; break;
+          case 'trails': this.switchFollowTrails(); break;
+          case 'hide': this.switchShowMe(); break;
           default:
         }
+        button.classList.add('held');
       });
+      // Held ones (Broms, Vänd) let go.
+      const release = () => {
+        button.classList.remove('held');
+        if (button.dataset.touch === 'brake') this.touchBrake = false;
+        if (button.dataset.touch === 'back') this.touchBack = false;
+      };
+      for (const type of ['pointerup', 'pointercancel', 'pointerleave']) button.addEventListener(type, release);
     });
     box.addEventListener('pointerdown', (e) => e.stopPropagation());
     if (withStick) this.bindStick(box.querySelector('.stick'));
@@ -968,6 +997,15 @@ class Race {
       this.frame = requestAnimationFrame(() => this.tick());
       return;
     }
+    // Against others the time a stall lost is skied now, in steps (catchUp), as if the frames had come.
+    if (this.managed && this.started && !this.finished && !this.erg && this.mode === SkiingMode.FREE) {
+      let lost = Math.min(MAX_CATCH_UP_SECONDS, t - this.lastFrame) - MAX_FRAME_SECONDS;
+      while (lost > 1e-3 && !this.finished) {
+        const step = Math.min(MAX_FRAME_SECONDS, lost);
+        lost -= step;
+        this.catchUp(step * this.tempo());
+      }
+    }
     const realSeconds = Math.min(MAX_FRAME_SECONDS, t - this.lastFrame);
     const seconds = realSeconds * this.tempo();
     this.lastFrame = t;
@@ -1098,6 +1136,8 @@ class Race {
 
   tempo() {
     if (this.erg) return 1;
+    // In 3D always the 3D's own tempo (against others too: the same for everyone, no Q / E there).
+    if (this.firstPerson && (this.managed || this.fair)) return FIRST_PERSON_TEMPO;
     if (this.managed || this.fair) return TEMPOS[DEFAULT_TEMPO_INDEX];
     if (this.firstPerson) return Math.round(FIRST_PERSON_TEMPO * 2 ** ((this.effort - 50) / 50) * 100) / 100;
     if (this.touch) {
@@ -1144,16 +1184,38 @@ class Race {
     return grade;
   }
 
+  /** One step of skiing (race seconds), freely, as tick does: time a stall lost against others (see tick). */
+  catchUp(seconds) {
+    const at = this.skier.position;
+    const found = this.firstPerson && this.view3d?.world ? this.view3d.world.trailUnder(at.x, at.y)
+      : this.course.freeSkiingAt(at.x, at.y);
+    const trail = this.options.trailOverride ? this.options.trailOverride(at, found) : found;
+    this.skiFreely(at, trail, seconds);
+    this.botSeconds += seconds;
+    const before = this.progress.punchTimes.length;
+    this.progress.update(at, this.skier.position, this.skier.raceSeconds);
+    for (let i = before; i < this.progress.punchTimes.length; i++) this.options.onPunch?.(i);
+    if (this.recording) this.recordRoute();
+    if (this.finished) {
+      this.finishNote = this.options.onFinish?.({ seconds: this.skier.raceSeconds,
+        splits: [...this.progress.punchTimes], route: this.route }) ?? null;
+    }
+  }
+
   /** Back at the start, waiting for a start together with others: nothing moves until go(). */
   waitAtStart() {
     this.startOver();
     this.waitingForStart = true;
   }
 
-  /** Starts the clock and lets the skier move. */
-  go() {
+  /**
+   * Starts the clock and lets the skier move. late: how many seconds after the start time this comes (a phone
+   * busy then): skied at once (see tick), so all start together.
+   */
+  go(late = 0) {
     this.waitingForStart = false;
     this.started = true;
+    if (late > 0) this.lastFrame = now() - Math.min(MAX_CATCH_UP_SECONDS, late) - MAX_FRAME_SECONDS;
   }
 
   /** While paused nothing moves and the clock stands still. */
@@ -1267,7 +1329,7 @@ class Race {
     let steer = this.held('ArrowRight', 'KeyD') - this.held('ArrowLeft', 'KeyA');
     let go = this.held('ArrowUp', 'KeyW') > 0;
     // Space: brake in a snowplough (instead of going); turning too, a skid.
-    let braking = this.held('Space') > 0;
+    let braking = this.held('Space') > 0 || !!this.touchBrake;
     let share = 1;
     // Turning, steering out and looking go by real time, not by the race's tempo (4× and more).
     const real = seconds / this.tempo();
@@ -1293,7 +1355,7 @@ class Race {
       braking ||= pad.brake;
     }
     this.braking = braking;
-    const back = this.held('ArrowDown', 'KeyS') > 0 || (this.stick?.y ?? 0) > 0.6 || !!pad?.back;
+    const back = this.held('ArrowDown', 'KeyS') > 0 || (this.stick?.y ?? 0) > 0.6 || !!pad?.back || !!this.touchBack;
     // ↓ / S turns round only standing still (one turns round in motion by steering, with ← →).
     const standing = this.skier.speedKmh < 0.5;
     const backPressed = back && !this.backHeld && standing;
@@ -1722,8 +1784,8 @@ class Race {
             + 'Q / E fart  ·  + / − tempo  ·  R börja om'];
     } else if (this.firstPerson) {
       this.help = touch
-        ? ['3D: spaken framåt åker, åt sidorna svänger, bakåt vänder  ·  ta kontrollerna i ordning',
-          'Spaken framåt = åk, åt sidan = sväng  ·  kartan sitter i kartstället']
+        ? ['3D: spaken framåt åker, åt sidorna svänger  ·  tryck på kartan för att läsa den  ·  ta kontrollerna i ordning',
+          'Spaken: åk och sväng  ·  Broms (med spaken åt sidan: sladd)  ·  tryck på kartan: läs den']
         : this.followTrails
           ? ['3D: ↑ åk (spåret följs av sig själv)  ·  tryck ← → välj väg i korsningen  ·  håll ← → gena  ·  ↓ vänd',
             '↑ / W åk  ·  mellanslag bromsa (med ← → sladd)  ·  tryck ← → väg i nästa korsning  ·  håll ← → ut ur spåret och styr  ·  ↓ / S vänd  ·  K läs kartan (halv fart)  ·  P dölj dig på kartan  ·  T följ spåren av  ·  Q / E kraft och tempo  ·  R börja om']
@@ -2580,7 +2642,8 @@ class Race {
     const rows = controls.length + 1;
     const current = this.finished ? -1 : punches.length;
     const fits = Math.floor((this.height - (this.touch ? 260 : 140)) / 21);
-    const visible = Math.max(3, Math.min(rows, this.touch ? Math.min(5, fits) : fits));
+    // (In 3D on a touch screen three, so Broms fits under them.)
+    const visible = Math.max(3, Math.min(rows, this.touch ? Math.min(this.firstPerson ? 3 : 5, fits) : fits));
     let first = 0;
     if (rows > visible) {
       const focus = current < 0 ? rows - 1 : current;

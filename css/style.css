@@ -187,6 +187,21 @@ h1, h2, h3 { margin: 0; }
 .view3d-meter.full { background: rgba(180, 40, 30, 0.8); }
 /* In 3D the map holder is at the bottom: the help line goes to the top. */
 .race.first-person .help { bottom: auto; top: 64px; }
+/* 3D on a touch screen: Vänd, Karta, Spår, Göm above the stick; Broms at the right (for the right thumb, the
+   left one on the stick: both together a skid), above Fart, or against others left of the gadgets. */
+.fp-buttons {
+  position: absolute; left: max(10px, env(safe-area-inset-left)); bottom: calc(100% + 4px);
+  display: grid; grid-template-columns: 64px 64px; gap: 6px;
+}
+.fp-buttons .btn { height: 40px; padding: 0; font-size: 14px; background: rgba(255, 255, 255, 0.85); }
+.fp-buttons .btn.held, .fp-brake.held { background: var(--accent); color: #fff; }
+.fp-brake {
+  position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: calc(100% + 6px);
+  width: 84px; height: 84px; border-radius: 50%; padding: 0; font-size: 16px; font-weight: 700;
+  background: rgba(255, 255, 255, 0.9); border: 3px solid rgba(200, 60, 40, 0.8); touch-action: none;
+}
+.online-game .fp-brake { bottom: max(18px, env(safe-area-inset-bottom)); right: calc(max(14px, env(safe-area-inset-right)) + 176px); }
+.race.first-person .fp-buttons .btn, .race.first-person .fp-brake { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 
 .panel {
   position: absolute; background: var(--panel); border: 1px solid var(--border);
