@@ -511,26 +511,10 @@ export function hazeTowardsSun(sky) {
  */
 export const TREE_DETAIL_METERS = 45;
 
-export function windInTrees(material, only = '', { tiers = false } = {}) {
+export function windInTrees(material, only = '') {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.time = clock;
-    if (tiers) {
-      // The solid far trees: tiers of branches (dark beneath each, a little snow on its top) and a mottle of
-      // needles, worked out on the tree's own surface: a few sums for each pixel, no picture.
-      // (The angle round the tree worked out here, for each pixel: at the cone's tip it has none.)
-      shader.fragmentShader = 'varying vec3 vTreeOn;\n' + shader.fragmentShader.replace('#include <color_fragment>',
-        `#include <color_fragment>
-        if (diffuseColor.g > diffuseColor.r * 1.15) {
-          float x = atan(vTreeOn.z, vTreeOn.x + 1e-5);
-          float y = vTreeOn.y;
-          float f = fract(y * 11.0 + sin(x * 5.0) * 0.18 + sin(x * 13.0 + y * 7.0) * 0.12);
-          diffuseColor.rgb *= mix(0.5, 1.08, smoothstep(0.0, 0.45, f));
-          diffuseColor.rgb *= 0.86 + 0.14 * sin(x * 23.0 + y * 71.0) * sin(x * 7.0 - y * 43.0);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.78, 0.88), smoothstep(0.86, 0.97, f) * 0.5 * step(0.25, y));
-        }`);
-    }
-    shader.vertexShader = (tiers ? 'varying vec3 vTreeOn;\n' : '') + 'uniform float time;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-      ${tiers ? 'vTreeOn = position;' : ''}
+    shader.vertexShader = 'uniform float time;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       #ifdef USE_INSTANCING
         vec3 treeAt = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
       #else
@@ -552,7 +536,7 @@ export function windInTrees(material, only = '', { tiers = false } = {}) {
       float away = distance((modelMatrix * vec4(treeAt, 1.0)).xz, cameraPosition.xz);
       if (away ${only === 'near' ? '>' : '<'} ${TREE_DETAIL_METERS.toFixed(1)}) transformed = vec3(0.0);` : ''}`);
   };
-  material.customProgramCacheKey = () => 'wind-in-trees' + only + (tiers ? '-tiers' : '');
+  material.customProgramCacheKey = () => 'wind-in-trees' + only;
 }
 
 /**

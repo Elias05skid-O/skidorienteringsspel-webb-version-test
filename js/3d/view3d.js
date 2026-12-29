@@ -158,6 +158,7 @@ export class FirstPersonView {
       ? '↑ åk  ·  mellanslag bromsa  ·  tryck ← → välj väg  ·  håll ← → gena  ·  ↓ vänd  ·  K läs kartan  ·  P dölj dig'
       : '↑ åk  ·  ← → styr  ·  mellanslag + ← → sladd  ·  ↓ vänd  ·  K läs kartan  ·  P dölj dig  ·  T följ spåren';
     this.hintUntil = performance.now() + 8000;
+    this.world.bakeFarTrees?.(this.renderer);
     this.warmUp();
     this.ready = true;
     loadPhotos().then((all) => this.usePhotos(all));
@@ -168,6 +169,8 @@ export class FirstPersonView {
     if (this.gone || !this.renderer) return;
     this.dome.usePhotos(all);
     this.world.usePhotos?.(all);
+    // (The trees' picture was painted anew with the photographs: the far trees' pictures drawn again in it.)
+    this.world.bakeFarTrees?.(this.renderer);
     const light = skyLight(this.renderer, all, this.place.sky);
     if (!light) return;
     this.skyLight = light;

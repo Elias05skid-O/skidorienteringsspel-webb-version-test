@@ -183,6 +183,8 @@ export function buildWorld(course, profile) {
   return {
     group,
     heightAt,
+    /** The far trees' pictures, drawn from the near ones (see forest): with the renderer, once it is made. */
+    bakeFarTrees: trees.userData.bakeFarTrees,
     /** Each frame: the trees near the eye drawn in full, those further off simpler (see forest). */
     updateDetail: trees.userData.updateDetail,
     /** A tree near the eye and in sight, for snow falling from it (see forest), or null. */
@@ -1248,10 +1250,13 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
     side: THREE.DoubleSide }));
   windInTrees(treeMaterial, 'near');
   // The simple trees: all of them in squares further off; in the near squares only those beyond the full ones.
-  const farMaterial = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
-  windInTrees(farMaterial, '', { tiers: true });
-  const farBeyondMaterial = keep(new THREE.MeshLambertMaterial({ vertexColors: true }));
-  windInTrees(farBeyondMaterial, 'far', { tiers: true });
+  // Far off, a tree is a picture of the near one (bakeFarTrees), on two cards crossed: the same tree, as cheap
+  // as can be. (A lower cut-out threshold than near: far off the picture's mipmaps make its edges see-through.)
+  const farLook = { map: treeMaterial.map, vertexColors: true, alphaTest: 0.3, side: THREE.DoubleSide };
+  const farMaterial = keep(new THREE.MeshLambertMaterial(farLook));
+  windInTrees(farMaterial);
+  const farBeyondMaterial = keep(new THREE.MeshLambertMaterial(farLook));
+  windInTrees(farBeyondMaterial, 'far');
   const shapes = {};
   for (const k of new Set([...kinds, 'spruce', 'pine'])) {
     for (let v = 0; v < TREE_VARIANTS; v++) shapes[v ? `${k}~${v}` : k] = treeGeometry(k, keep, v);
@@ -1260,7 +1265,63 @@ function forest(course, ground, cleared, heightAt, m, width, height, profile, ke
   shapes.stump = stumpGeometry(keep);
   // Far off a tree is a simple cone (some 12 triangles instead of 90), and the small things are not drawn.
   const simple = {};
-  for (const k of Object.keys(shapes)) if (k !== 'tuft' && k !== 'stump' && !k.includes('~')) simple[k] = farTreeGeometry(k, keep);
+  for (const k of Object.keys(shapes)) if (k !== 'tuft' && k !== 'stump' && !k.includes('~')) simple[k] = farTreeGeometry(k, shapes[k], keep);
+  /**
+   * The far trees' pictures: each kind's near tree drawn once from the side (unlit: the far cards are lit as
+   * they stand) into its place in the trees' picture (ATLAS.spruceFar, pineFar). Done when the world is made,
+   * and again when the photographs have come (the picture is then painted anew).
+   */
+  group.userData.bakeFarTrees = (renderer) => {
+    const atlas = treeMaterial.map;
+    const canvas = atlas.image;
+    const g = canvas.getContext('2d');
+    const pixels = canvas.width / 2;
+    const target = new THREE.WebGLRenderTarget(pixels, pixels);
+    target.texture.colorSpace = THREE.SRGBColorSpace;
+    const scene = new THREE.Scene();
+    const look = new THREE.MeshBasicMaterial({ map: atlas, vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide });
+    const data = new Uint8Array(pixels * pixels * 4);
+    const before = renderer.getRenderTarget();
+    const clear = renderer.getClearColor(new THREE.Color());
+    const clearAlpha = renderer.getClearAlpha();
+    for (const [kind, region] of [['spruce', ATLAS.spruceFar], ['pine', ATLAS.pineFar]]) {
+      if (!shapes[kind] || !simple[kind]) continue;
+      const box = simple[kind].userData.box;
+      const mesh = new THREE.Mesh(shapes[kind], look);
+      scene.add(mesh);
+      // Seen a little from above, as the trees are seen (the branches' cards lie nearly flat: from the side
+      // they would be thin lines).
+      const half = box.width / 2;
+      const camera = new THREE.OrthographicCamera(-half, half, box.top - box.middle, box.bottom - box.middle, -10, 10);
+      camera.position.set(0, box.middle + Math.sin(FAR_PICTURE_PITCH) * 5, Math.cos(FAR_PICTURE_PITCH) * 5);
+      camera.lookAt(0, box.middle, 0);
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(0x2a3a2c, 0);
+      renderer.clear();
+      // The tree turned round, five times over in the one picture: from any one side some branches point at the
+      // eye and show as thin lines; walked past, a tree shows its branches all round.
+      const autoClear = renderer.autoClear;
+      renderer.autoClear = false;
+      for (let k = 0; k < 5; k++) {
+        mesh.rotation.y = k * Math.PI * 2 / 5;
+        renderer.render(scene, camera);
+      }
+      renderer.autoClear = autoClear;
+      renderer.readRenderTargetPixels(target, 0, 0, pixels, pixels, data);
+      scene.remove(mesh);
+      // Upside down (the GPU's rows go up), into the picture's region.
+      const picture = new ImageData(pixels, pixels);
+      for (let y = 0; y < pixels; y++) picture.data.set(data.subarray((pixels - 1 - y) * pixels * 4, (pixels - y) * pixels * 4), y * pixels * 4);
+      const [u0, , , v1] = region;
+      g.clearRect(u0 * canvas.width, (1 - v1) * canvas.height, pixels, pixels);
+      g.putImageData(picture, u0 * canvas.width, (1 - v1) * canvas.height);
+    }
+    renderer.setRenderTarget(before);
+    renderer.setClearColor(clear, clearAlpha);
+    target.dispose();
+    look.dispose();
+    atlas.needsUpdate = true;
+  };
   // The trees' shadows on the snow, in the low sun (look.js): one strip for each tree, laid on the ground.
   const shadowGeometry = shadowStrip(keep);
   const shadowMaterials = {
@@ -1683,46 +1744,51 @@ const FULL_TREES_METERS = 40;
 /** Young trees, stumps and tufts are drawn only this near (m). */
 const SMALL_THINGS_METERS = 30;
 
+/** How far from above the far trees' pictures are taken (radians). */
+const FAR_PICTURE_PITCH = 0.3;
+
 /**
- * A tree far off: solid (no cut-out picture: far trees are many, and cut-outs cost on every one), a spruce a
- * cone with its rim hanging at every other corner (5 triangles), a pine a crown up high on a trunk, dark green
- * with snow on top, as high and wide as the full one.
+ * A tree far off: two cards crossed, with the picture of the near tree on them (see bakeFarTrees), as wide and
+ * high as the near tree (its box: near), four triangles. Lit as a cone would be (the normals out from the trunk
+ * and up), so it is not lit as a flat card.
  */
-function farTreeGeometry(kind, keep) {
-  const pine = kind === 'pine';
-  const tiers = pine ? [[0.56, 0.11, 0.44]] : [[0.08, 0.25, 0.94]];
-  const parts = [];
-  tiers.forEach(([y, r, h], tier) => {
-    const cone = new THREE.ConeGeometry(r, h, 5, 1, true);
-    // The rim droops lower than the cone's base at every other corner, as branches hang.
-    const p = cone.attributes.position;
-    for (let i = 0; i < p.count; i++) if (p.getY(i) < 0 && i % 2) p.setY(i, p.getY(i) - h * 0.08);
-    cone.translate(0, y + h / 2, 0);
-    const n = p.count;
-    const colors = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const top = tier === tiers.length - 1 && p.getY(i) > y + h * 0.75;
-      colors.set(top ? FAR_SNOW : pine ? FAR_PINE : FAR_SPRUCE, i * 3);
-    }
-    cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    parts.push(cone.toNonIndexed());
-  });
-  if (pine) {
-    const trunk = new THREE.CylinderGeometry(0.02, 0.025, 0.6, 3, 1, true);
-    trunk.translate(0, 0.3, 0);
-    trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => FAR_PINE_BARK[i % 3]), 3));
-    parts.push(trunk.toNonIndexed());
+function farTreeGeometry(kind, near, keep) {
+  near.computeBoundingBox();
+  const b = near.boundingBox;
+  const width = Math.max(b.max.x - b.min.x, b.max.z - b.min.z, 0.05);
+  // The picture is taken a little from above (FAR_PICTURE_PITCH): what it holds, from the tree's top to its
+  // foot, is that much higher; the card as high, from the foot.
+  const high = Math.max(b.max.y, 0.05);
+  const middle = high / 2;
+  const reach = middle * Math.cos(FAR_PICTURE_PITCH) + width / 2 * Math.sin(FAR_PICTURE_PITCH);
+  const bottom = 0;
+  const top = reach * 2;
+  const [u0, v0, u1, v1] = kind === 'pine' ? ATLAS.pineFar : ATLAS.spruceFar;
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  for (const turn of [0, Math.PI / 2]) {
+    const c = Math.cos(turn);
+    const s = Math.sin(turn);
+    const corner = (across, up, u, v) => {
+      positions.push(across * c, up, across * s);
+      const n = new THREE.Vector3(Math.sign(across) * c, 0.6, Math.sign(across) * s).normalize();
+      normals.push(n.x, n.y, n.z);
+      uvs.push(u, v);
+    };
+    const h = width / 2;
+    for (const [across, up, u, v] of [[-h, bottom, u0, v0], [h, bottom, u1, v0], [h, top, u1, v1],
+      [-h, bottom, u0, v0], [h, top, u1, v1], [-h, top, u0, v1]]) corner(across, up, u, v);
   }
-  const merged = mergeGeometries(parts);
-  merged.computeVertexNormals();
-  return keep(merged);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(new Array(positions.length).fill(1), 3));
+  geometry.userData.box = { width, top: middle + reach, bottom: middle - reach, middle };
+  return keep(geometry);
 }
 
-/** The far trees' colours, as the near trees' picture seen from afar (sRGB, made linear for the vertex colours). */
-const FAR_SPRUCE = linear([0.12, 0.22, 0.14]);
-const FAR_PINE = linear([0.17, 0.26, 0.14]);
-const FAR_SNOW = linear([0.55, 0.6, 0.62]);
-const FAR_PINE_BARK = linear([0.6, 0.37, 0.22]);
 
 /** A tuft of grass, sedge or heather through the snow, 1 m high: a few thin blades, straw yellow to brown. */
 function tuftGeometry(keep) {
