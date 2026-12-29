@@ -3,7 +3,7 @@
 // controls, the start and the finish from the course. A place's look (the kind of trees, how dense) comes from
 // its profile (places.js). Map pixel (x, y) is world (x · m, height, y · m), m the meters per pixel: north is -z.
 import * as THREE from '../vendor/three.min.js';
-import { ATLAS, TREE_DETAIL_METERS, treeAtlas, linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, roundedBox, madeMaterials } from './look.js';
+import { photoTexture, ATLAS, TREE_DETAIL_METERS, treeAtlas, linear, windInTrees, glintingSnow, snowSurface, valueNoise, treeShadowMaterial, shadowStrip, roundedBox, madeMaterials } from './look.js';
 import { isWater } from '../water.js';
 import { TrailType } from '../course.js';
 import { isBlack, readBlackPrint, findBridges } from './mapFeatures.js';
@@ -195,6 +195,21 @@ export function buildWorld(course, profile) {
     skierGround: skierGround(bridges, heightAt, atTop, m),
     /** What was read off the map (for tests): the bridges and fences. */
     found: { bridges, fences: print.fences },
+    /**
+     * The photographs in (look.js loadPhotos): the snow's surface off the trails from a photographed one (its
+     * bumps, and how rough it is, for its sheen in the low sun).
+     */
+    usePhotos(all) {
+      if (stopped || !all.snowNormal) return;
+      const bumps = keep(photoTexture(all.snowNormal, { colour: false }));
+      bumps.repeat.set(width * m / 3, height * m / 3);
+      snowMaterial.normalMap = bumps;
+      snowMaterial.normalScale.set(0.75, 0.75);
+      if (all.snowRough) {
+        snowMaterial.userData.sheen.rough.value = keep(photoTexture(all.snowRough, { colour: false }));
+        snowMaterial.userData.sheen.on.value = 1;
+      }
+    },
     dispose() {
       stopped = true;
       print.moreFences = null;
@@ -962,7 +977,9 @@ function trailMeshes(course, heightFor, m, keep, kinds) {
     geometry.setIndex(out.index);
     geometry.computeVertexNormals();
     const texture = kind === 'wide' ? wideTexture() : kind === 'scooter' ? scooterTexture() : narrowTexture();
-    const material = keep(new THREE.MeshStandardMaterial({ roughness: 0.68, metalness: 0, map: keep(texture),
+    // Packed snow shines more than loose: the groomed wide trail most, a snowmobile's track least.
+    const roughness = { wide: 0.5, narrow: 0.6, scooter: 0.74 }[kind];
+    const material = keep(new THREE.MeshStandardMaterial({ roughness, metalness: 0, map: keep(texture),
       // Where trails meet, the wider one is drawn over the narrower one.
       polygonOffset: true, polygonOffsetFactor: offsets[kind], polygonOffsetUnits: offsets[kind],
       side: THREE.DoubleSide }));

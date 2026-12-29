@@ -560,12 +560,25 @@ export function windInTrees(material, only = '', { tiers = false } = {}) {
  * one moves, near by. For the ground's and the trails' materials (MeshStandardMaterial).
  */
 export function glintingSnow(material) {
+  // The sheen: how rough the snow is (a photograph of it, roughness), the sun's light off the smoother parts.
+  material.userData.sheen = { rough: { value: PLACEHOLDER }, on: { value: 0 } };
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.snowRough = material.userData.sheen.rough;
+    shader.uniforms.sheenOn = material.userData.sheen.on;
     shader.vertexShader = 'varying vec3 vSnowAt;\n' + shader.vertexShader.replace('#include <worldpos_vertex>',
       `#include <worldpos_vertex>
       vSnowAt = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
-    shader.fragmentShader = 'varying vec3 vSnowAt;\n' + NOISE + shader.fragmentShader.replace('#include <opaque_fragment>',
-      `{
+    shader.fragmentShader = 'varying vec3 vSnowAt;\nuniform sampler2D snowRough;\nuniform float sheenOn;\n' + NOISE + shader.fragmentShader.replace('#include <opaque_fragment>',
+      `#if NUM_DIR_LIGHTS > 0
+      if (sheenOn > 0.5) {
+        vec3 toSun = directionalLights[0].direction;
+        vec3 half_ = normalize(toSun + normalize(vViewPosition));
+        float rough = texture2D(snowRough, vSnowAt.xz / 3.0).r;
+        float shine = pow(max(dot(normal, half_), 0.0), mix(90.0, 10.0, rough)) * (1.0 - rough);
+        outgoingLight += directionalLights[0].color * shine * 0.1;
+      }
+      #endif
+      {
         vec3 toEye = cameraPosition - vSnowAt;
         float far = length(toEye);
         if (far < 30.0) {
