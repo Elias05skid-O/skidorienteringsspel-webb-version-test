@@ -166,7 +166,7 @@ export class FirstPersonView {
     this.holderG = this.holderCanvas.getContext('2d');
     this.holderTexture = new THREE.CanvasTexture(this.holderCanvas);
     this.holderTexture.colorSpace = THREE.SRGBColorSpace;
-    this.holderTexture.anisotropy = 4;
+    this.holderTexture.anisotropy = 16;
     this.holder = new THREE.Group();
     const board = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 0.04),
       new THREE.MeshBasicMaterial({ color: 0x1d2228, fog: false }));

@@ -45,15 +45,15 @@ export class SkierRig {
     const shaftGeometry = keep(new THREE.CylinderGeometry(0.011, 0.008, 1, 8, 1, true));
     // The shaft goes down from the grip: from 0 to -1 along y, scaled to the pole's length.
     shaftGeometry.translate(0, -0.5, 0);
-    const gripGeometry = keep(new THREE.CylinderGeometry(0.02, 0.017, 0.16, 10));
-    gripGeometry.translate(0, -0.02, 0);
+    const gripGeometry = keep(gripShape());
     const gripMaterial = keep(new THREE.MeshLambertMaterial({ color: 0x1a1a1a }));
+    const corkMaterial = keep(new THREE.MeshStandardMaterial({ color: 0x2c2724, roughness: 0.75, metalness: 0 }));
     const strapMaterial = keep(new THREE.MeshLambertMaterial({ color: 0xb03cff }));
     const strapGeometry = keep(new THREE.TorusGeometry(0.035, 0.008, 6, 12));
     const basketGeometry = keep(new THREE.ConeGeometry(0.035, 0.03, 3));
-    const gloveGeometry = keep(new THREE.SphereGeometry(0.055, 12, 8));
-    gloveGeometry.scale(0.9, 1.1, 1.2);
-    const gloveMaterial = keep(new THREE.MeshLambertMaterial({ color: 0x1b1b1f }));
+    // A glove for each hand, its fingers round the grip (the left one the right one mirrored).
+    const gloveGeometries = { 1: keep(gloveShape(1)), [-1]: keep(gloveShape(-1)) };
+    const gloveMaterial = keep(new THREE.MeshStandardMaterial({ color: 0x1d1e22, roughness: 0.62, metalness: 0 }));
     const cuffMaterial = keep(new THREE.MeshLambertMaterial({ color: 0xd8222a }));
     const cuffGeometry = keep(new THREE.CylinderGeometry(0.05, 0.05, 0.05, 12));
     const sleeveGeometry = keep(new THREE.CylinderGeometry(0.04, 0.055, 1, 10, 1, true));
@@ -63,14 +63,14 @@ export class SkierRig {
       const pole = new THREE.Group();
       const shaft = new THREE.Mesh(shaftGeometry, shaftMaterial);
       shaft.scale.y = POLE_LENGTH;
-      const grip = new THREE.Mesh(gripGeometry, gripMaterial);
+      const grip = new THREE.Mesh(gripGeometry, corkMaterial);
       const strap = new THREE.Mesh(strapGeometry, strapMaterial);
       strap.position.y = 0.03;
       strap.rotation.x = Math.PI / 2;
       const basket = new THREE.Mesh(basketGeometry, gripMaterial);
       basket.position.y = -POLE_LENGTH + 0.08;
       pole.add(shaft, grip, strap, basket);
-      const glove = new THREE.Mesh(gloveGeometry, gloveMaterial);
+      const glove = new THREE.Mesh(gloveGeometries[side], gloveMaterial);
       const cuff = new THREE.Mesh(cuffGeometry, cuffMaterial);
       const sleeve = new THREE.Mesh(sleeveGeometry, sleeveMaterial);
       this.group.add(pole, glove, cuff, sleeve);
@@ -298,7 +298,7 @@ function skiTexture() {
   g.restore();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = 16;
   return texture;
 }
 
@@ -321,7 +321,7 @@ function poleTexture() {
   g.fillRect(0, 470, 64, 42);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 16;
   return texture;
 }
 
@@ -338,4 +338,83 @@ function sleeveTexture() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
+}
+
+/**
+ * A pole's grip, turned (a lathe): from the shaft up, thickening where the hand holds it, a little bulge for the
+ * fingers, a flared top the hand rests on. In the pole's space: the shaft goes down (-y) from 0.
+ */
+function gripShape() {
+  const profile = [[0.0085, -0.13], [0.014, -0.115], [0.0175, -0.09], [0.0185, -0.06], [0.0195, -0.035],
+    [0.019, -0.01], [0.0205, 0.02], [0.024, 0.045], [0.026, 0.06], [0.022, 0.072], [0.01, 0.078], [0, 0.079]];
+  return new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 14);
+}
+
+/**
+ * A gloved hand round a pole's grip, in the pole's space (the grip along y, its middle at 0): four fingers
+ * curled round the front of the grip (each a bent tube, the knuckles at the outer side), the back of the hand
+ * outside and behind it, the thumb over the fingers on the inner side. side 1 the right hand, -1 the left
+ * (mirrored). Some 1500 triangles.
+ */
+function gloveShape(side) {
+  const parts = [];
+  // Fingers: tubes round the grip, from the outer side round the front (away from the eyes) to the inner side.
+  const fingers = [[-0.07, 0.0305, 0.0122], [-0.046, 0.0318, 0.0132], [-0.021, 0.0318, 0.0132], [0.004, 0.0305, 0.0124]];
+  for (const [y, radius, tube] of fingers) {
+    const finger = new THREE.TorusGeometry(radius, tube, 8, 16, Math.PI * 1.3);
+    // From the outer side (+x) on round the front (-z) to the inner side.
+    finger.rotateX(-Math.PI / 2);
+    finger.rotateY(-0.05 * Math.PI);
+    finger.translate(0, y, 0);
+    parts.push(finger);
+  }
+  // The back of the hand and the palm's heel: outside and behind the grip (towards the eyes), rounded.
+  const back = new THREE.SphereGeometry(1, 16, 12);
+  back.scale(0.03, 0.062, 0.04);
+  back.rotateY(0.5);
+  back.translate(0.024, -0.03, 0.02);
+  parts.push(back);
+  // The knuckles: a ridge along the fingers' outer ends.
+  const knuckles = new THREE.CapsuleGeometry(0.0135, 0.07, 4, 10);
+  knuckles.translate(0.03, -0.034, -0.008);
+  parts.push(knuckles);
+  // The thumb: over the fingers, on the inner side, pointing down and forward.
+  const thumb = new THREE.CapsuleGeometry(0.0115, 0.042, 4, 8);
+  thumb.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(-0.55, -0.45, -0.7).normalize()));
+  thumb.translate(-0.02, 0.012, 0.012);
+  parts.push(thumb);
+  let count = 0;
+  const flat = parts.map((g) => {
+    const n = g.index ? g.toNonIndexed() : g;
+    if (!n.attributes.normal) n.computeVertexNormals();
+    count += n.attributes.position.count;
+    return n;
+  });
+  const positions = new Float32Array(count * 3);
+  const normals = new Float32Array(count * 3);
+  let at = 0;
+  for (const g of flat) {
+    positions.set(g.attributes.position.array, at * 3);
+    normals.set(g.attributes.normal.array, at * 3);
+    at += g.attributes.position.count;
+  }
+  for (const g of new Set([...parts, ...flat])) g.dispose();
+  if (side < 0) {
+    // Mirrored: x the other way, and each triangle's corners in the other order (so its front stays outward).
+    for (let i = 0; i < count; i++) { positions[i * 3] = -positions[i * 3]; normals[i * 3] = -normals[i * 3]; }
+    for (let t = 0; t < count; t += 3) {
+      for (const array of [positions, normals]) {
+        for (let c = 0; c < 3; c++) {
+          const a = array[(t + 1) * 3 + c];
+          array[(t + 1) * 3 + c] = array[(t + 2) * 3 + c];
+          array[(t + 2) * 3 + c] = a;
+        }
+      }
+    }
+  }
+  const glove = new THREE.BufferGeometry();
+  glove.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  glove.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  return glove;
 }

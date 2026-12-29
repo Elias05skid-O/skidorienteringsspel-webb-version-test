@@ -74,7 +74,7 @@ export function snowSurface(material, widthMeters, heightMeters, keep) {
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = true;
-  texture.anisotropy = 4;
+  texture.anisotropy = 16;
   texture.needsUpdate = true;
   material.normalMap = texture;
   material.normalScale = new THREE.Vector2(0.9, 0.9);
@@ -635,99 +635,146 @@ export const ATLAS = {
 };
 
 export function treeAtlas() {
-  const size = 1024;
+  // Twice as fine as the trees are seen nearest (each branch card some 1.5 m across, 1024 pixels).
+  const size = 2048;
+  const k = size / 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const g = canvas.getContext('2d');
   let seed = 4242;
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  // A needle's colour: dark inside the branch (shade 0), lighter out at the twigs' tips, this year's growth (1).
   const needle = (shade) => {
-    const l = 20 + shade * 14;
-    return `hsl(${128 + random() * 18}, ${30 + random() * 18}%, ${l + random() * 8}%)`;
+    const l = 14 + shade * 20;
+    return `hsl(${124 + random() * 22}, ${28 + random() * 20}%, ${l + random() * 7}%)`;
   };
-  // A spruce branch, its base at the left, its tip at the right, in a box w × h at (x, y).
+  // A Norway spruce's branch, its base at the left, its tip at the right, in a box w × h at (x, y), seen from
+  // above: side twigs out and forward in a comb, each with smaller twigs, all thick with short needles (dark
+  // within, lighter at the tips), and snow lying on it in clumps along the twigs, shaded blue-grey beneath.
   const spruceBranch = (ctx, x, y, w, h) => {
     const mid = y + h / 2;
-    // The branch's body first, solid (so it stays whole when the picture is made small far off): each side
-    // twig a thick stroke of dark green, out and forward, and the branch itself.
+    const twigs = [];
+    const count = 19;
+    for (let n = 0; n < count; n++) {
+      const t = 0.06 + (n / count) * 0.88;
+      const reach = h * 0.44 * (1 - t * 0.6) * (0.85 + random() * 0.25);
+      for (const side of [-1, 1]) {
+        const angle = side * (0.75 + random() * 0.25);
+        twigs.push({ bx: x + t * w, by: mid, angle, reach, t, side });
+      }
+    }
+    const tipOf = (tw) => [tw.bx + Math.cos(tw.angle * 0.9) * tw.reach * 0.8, tw.by + Math.sin(tw.angle) * tw.reach];
+    // The body, solid, so the branch stays whole when the picture is made small far off.
     ctx.lineCap = 'round';
-    for (let k = 0; k < 15; k++) {
-      const t = 0.08 + (k / 15) * 0.86;
-      const bx = x + t * w;
-      const reach = h * 0.4 * (1 - t * 0.55);
-      for (const side of [-1, 1]) {
-        ctx.strokeStyle = side < 0 ? '#36583a' : '#294a30';
-        ctx.lineWidth = h * 0.13 * (1 - t * 0.5);
-        ctx.beginPath();
-        ctx.moveTo(bx, mid);
-        ctx.lineTo(bx + reach * 0.75, mid + side * reach);
-        ctx.stroke();
-      }
-    }
-    ctx.strokeStyle = '#2e4f34';
-    ctx.lineWidth = h * 0.2;
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.04, mid);
-    ctx.lineTo(x + w * 0.96, mid);
-    ctx.stroke();
-    ctx.lineCap = 'butt';
-    // Side twigs, forward along the branch, each thick with needles.
-    for (let k = 0; k < 15; k++) {
-      const t = 0.08 + (k / 15) * 0.86;
-      const bx = x + t * w;
-      const reach = h * 0.46 * (1 - t * 0.55);
-      for (const side of [-1, 1]) {
-        const ex = bx + reach * 0.75;
-        const ey = mid + side * reach;
-        for (let n = 0; n < 26; n++) {
-          const s = n / 26;
-          const px = bx + (ex - bx) * s;
-          const py = mid + (ey - mid) * s;
-          ctx.strokeStyle = needle(side < 0 ? 0.6 : 0.2);
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          const a = Math.atan2(ey - mid, ex - bx) + (random() - 0.5) * 2.2;
-          const l = 5 + random() * 6;
-          ctx.moveTo(px, py);
-          ctx.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l);
-          ctx.stroke();
-        }
-      }
-    }
-    // Needles along the branch itself, and its tip.
-    for (let n = 0; n < 220; n++) {
-      const t = random();
-      const px = x + t * w * 1.02;
-      const py = mid + (random() - 0.5) * h * 0.16 * (1 - t * 0.5);
-      ctx.strokeStyle = needle(0.4);
-      ctx.lineWidth = 2.2;
+    for (const tw of twigs) {
+      const [ex, ey] = tipOf(tw);
+      ctx.strokeStyle = tw.side < 0 ? '#2b4a31' : '#233f2a';
+      ctx.lineWidth = h * 0.032 * (1 - tw.t * 0.5);
       ctx.beginPath();
-      const a = (random() - 0.5) * Math.PI * 1.6;
-      ctx.moveTo(px, py);
-      ctx.lineTo(px + Math.cos(a) * 7, py + Math.sin(a) * 7);
+      ctx.moveTo(tw.bx, tw.by);
+      ctx.lineTo(tw.bx + (ex - tw.bx) * 0.85, tw.by + (ey - tw.by) * 0.85);
       ctx.stroke();
     }
+    ctx.strokeStyle = '#25422b';
+    ctx.lineWidth = h * 0.045;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.03, mid);
+    ctx.lineTo(x + w * 0.97, mid);
+    ctx.stroke();
+    // The needles: along each twig and its small side twigs, all round them, short and many.
+    const needlesAlong = (x0, y0, x1, y1, number, shadeFrom, shadeTo) => {
+      const a0 = Math.atan2(y1 - y0, x1 - x0);
+      for (let n = 0; n < number; n++) {
+        const s = n / number;
+        const px = x0 + (x1 - x0) * s;
+        const py = y0 + (y1 - y0) * s;
+        const a = a0 + (random() < 0.5 ? -1 : 1) * (0.5 + random() * 0.9);
+        const l = (5 + random() * 5) * k * (1 - s * 0.25);
+        ctx.strokeStyle = needle(shadeFrom + (shadeTo - shadeFrom) * s);
+        ctx.lineWidth = 1.5 * k;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l);
+        ctx.stroke();
+      }
+    };
+    ctx.lineCap = 'butt';
+    for (const tw of twigs) {
+      const [ex, ey] = tipOf(tw);
+      // Small twigs off the twig, forward, each needled.
+      for (let n = 0; n < 4; n++) {
+        const s = 0.25 + n * 0.17;
+        const sx = tw.bx + (ex - tw.bx) * s;
+        const sy = tw.by + (ey - tw.by) * s;
+        for (const side of [-1, 1]) {
+          const a = Math.atan2(ey - tw.by, ex - tw.bx) + side * 0.7;
+          const l = tw.reach * (0.32 - s * 0.15);
+          needlesAlong(sx, sy, sx + Math.cos(a) * l, sy + Math.sin(a) * l, 22, 0.35, 0.95);
+        }
+      }
+      needlesAlong(tw.bx, tw.by, ex, ey, 80, 0.1, 1);
+    }
+    needlesAlong(x, mid, x + w * 1.0, mid, 260, 0.05, 0.8);
     ctx.strokeStyle = '#4a3526';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3 * k;
     ctx.beginPath();
     ctx.moveTo(x, mid);
-    ctx.lineTo(x + w * 0.95, mid);
+    ctx.lineTo(x + w * 0.93, mid);
     ctx.stroke();
-    // Snow along the top: a few soft drifts lying along the branch and its twigs, thick in the middle.
-    for (let n = 0; n < 16; n++) {
-      const t = 0.08 + random() * 0.75;
-      const px = x + t * w;
-      const py = mid + (random() - 0.5) * h * 0.3 * (1 - t * 0.6);
-      const r = (10 + random() * 12) * (1 - t * 0.5);
-      const glow = ctx.createRadialGradient(px, py, 0, px, py, r * 1.8);
-      glow.addColorStop(0, 'rgba(250, 252, 255, 1)');
-      glow.addColorStop(0.55, 'rgba(236, 242, 252, 0.95)');
-      glow.addColorStop(1, 'rgba(236, 242, 252, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.ellipse(px, py, r * 1.8, r, 0, 0, Math.PI * 2);
-      ctx.fill();
+    // Snow: clumps lying along the twigs (several small rounded lumps together, long the way the twig goes),
+    // white on top, blue-grey at their lower edge, thicker near the trunk; and a few flakes caught in needles.
+    // One clump: an uneven outline (soft lumps), long the way the twig goes; the blue-grey shade a little below
+    // it, then the white.
+    const clump = (cx, cy, along, length, thick) => {
+      const ux = Math.cos(along);
+      const uy = Math.sin(along);
+      const points = 28;
+      // (Soft lumps: each point's bulge the mean of a few random ones round it.)
+      const raw = [...Array(points)].map(() => random());
+      const bumps = raw.map((_, n) => 0.72 + 0.42 * (raw[n] + raw[(n + 1) % points] + raw[(n + points - 1) % points]) / 3);
+      for (const [fill, shift] of [['rgba(156, 174, 204, 0.9)', 0.3], ['rgba(247, 250, 255, 1)', 0]]) {
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        for (let n = 0; n < points; n++) {
+          const a = (n / points) * Math.PI * 2;
+          const r = bumps[n];
+          const along2 = Math.cos(a) * length / 2 * r;
+          const across = Math.sin(a) * thick * r * (1 - Math.abs(Math.cos(a)) * 0.3);
+          const px = cx + ux * along2 - uy * across;
+          const py = cy + uy * along2 + ux * across + shift * thick;
+          if (n === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    };
+    for (const tw of twigs) {
+      if (random() < 0.45) continue;
+      const [ex, ey] = tipOf(tw);
+      const s = 0.15 + random() * 0.4;
+      const along = Math.atan2(ey - tw.by, ex - tw.bx);
+      const length = tw.reach * (0.22 + random() * 0.2);
+      clump(tw.bx + (ex - tw.bx) * (s + 0.2), tw.by + (ey - tw.by) * (s + 0.2), along, length,
+        length * (0.22 + random() * 0.12));
+    }
+    for (let n = 0; n < 5; n++) {
+      const t = 0.1 + random() * 0.6;
+      const length = w * (0.05 + random() * 0.04);
+      clump(x + t * w, mid, 0, length, length * 0.28);
+    }
+    // Flakes caught in the needles, only on the twigs (not out in the air beside them).
+    for (const tw of twigs) {
+      const [ex, ey] = tipOf(tw);
+      for (let n = 0; n < 6; n++) {
+        const s = random();
+        ctx.fillStyle = `rgba(240, 245, 255, ${0.55 + random() * 0.45})`;
+        ctx.beginPath();
+        ctx.arc(tw.bx + (ex - tw.bx) * s + (random() - 0.5) * 8 * k, tw.by + (ey - tw.by) * s + (random() - 0.5) * 8 * k,
+          (1 + random() * 1.5) * k, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   };
   // A pine's tuft: long, lighter needles out from a twig, in a soft round bunch, a little snow on it.
@@ -740,17 +787,17 @@ export function treeAtlas() {
       ctx.ellipse(cx + Math.cos(a) * d, cy + Math.sin(a) * d * 0.7, r * 0.45, r * 0.32, a, 0, Math.PI * 2);
       ctx.fill();
     }
-    for (let n = 0; n < 420; n++) {
+    for (let n = 0; n < 700; n++) {
       const a = random() * Math.PI * 2;
       const d = Math.sqrt(random()) * r * 0.75;
       const px = cx + Math.cos(a) * d;
       const py = cy + Math.sin(a) * d * 0.7;
       ctx.strokeStyle = `hsl(${95 + random() * 20}, ${28 + random() * 15}%, ${22 + random() * 12}%)`;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.6 * k;
       ctx.beginPath();
       const b = a + (random() - 0.5) * 0.8;
       ctx.moveTo(px, py);
-      ctx.lineTo(px + Math.cos(b) * 14, py + Math.sin(b) * 10);
+      ctx.lineTo(px + Math.cos(b) * 14 * k, py + Math.sin(b) * 10 * k);
       ctx.stroke();
     }
     for (let n = 0; n < 30; n++) {
@@ -758,36 +805,44 @@ export function treeAtlas() {
       const py = cy - random() * r * 0.4;
       ctx.fillStyle = `rgba(245, 248, 255, ${0.7 + random() * 0.3})`;
       ctx.beginPath();
-      ctx.ellipse(px, py, 8 + random() * 10, 5 + random() * 6, 0, 0, Math.PI * 2);
+      ctx.ellipse(px, py, (8 + random() * 10) * k, (5 + random() * 6) * k, 0, 0, Math.PI * 2);
       ctx.fill();
     }
   };
   // Texture v is up: the canvas's top is v = 1.
   const at = ([u0, v0, u1, v1]) => [u0 * size, (1 - v1) * size, (u1 - u0) * size, (v1 - v0) * size];
   let [x, y, w, h] = at(ATLAS.spruceBranch);
-  spruceBranch(g, x + 4, y + 20, w - 12, h - 40);
+  spruceBranch(g, x + 4 * k, y + 20 * k, w - 12 * k, h - 40 * k);
   [x, y, w, h] = at(ATLAS.pineTuft);
   pineTuft(g, x + w / 2, y + h / 2, w * 0.45);
-  g.fillStyle = '#4b3a2d';
-  [x, y, w, h] = at([0.76, 0.52, 0.84, 0.62]);
-  g.fillRect(x, y, w, h);
-  g.fillStyle = '#a2603a';
-  [x, y, w, h] = at([0.86, 0.52, 0.94, 0.62]);
-  g.fillRect(x, y, w, h);
+  // Bark: a spruce's grey-brown with fine scales, a pine's orange plates with dark furrows between.
+  const bark = (box, base, furrow, plates) => {
+    [x, y, w, h] = at(box);
+    g.fillStyle = base;
+    g.fillRect(x, y, w, h);
+    for (let n = 0; n < 260; n++) {
+      const px = x + random() * w;
+      const py = y + random() * h;
+      g.fillStyle = n % 3 ? furrow : plates;
+      g.fillRect(px, py, (1 + random() * 3) * k, (3 + random() * (plates === furrow ? 4 : 12)) * k);
+    }
+  };
+  bark([0.76, 0.52, 0.84, 0.62], '#4b3a2d', 'rgba(38, 28, 22, 0.8)', 'rgba(112, 96, 82, 0.6)');
+  bark([0.86, 0.52, 0.94, 0.62], '#a2603a', 'rgba(70, 38, 24, 0.85)', 'rgba(196, 128, 84, 0.7)');
   // A whole spruce, side on: the trunk, then branches drooping out each side, tier on tier, smaller upwards.
   const branchPicture = document.createElement('canvas');
   branchPicture.width = 512;
   branchPicture.height = 512;
-  branchPicture.getContext('2d').drawImage(canvas, 0, 0, 512, 512, 0, 0, 512, 512);
+  branchPicture.getContext('2d').drawImage(canvas, 0, 0, size / 2, size / 2, 0, 0, 512, 512);
   [x, y, w, h] = at(ATLAS.spruceFar);
   const cx = x + w / 2;
   g.fillStyle = '#3d2c20';
-  g.fillRect(cx - 5, y + h * 0.1, 10, h * 0.9);
+  g.fillRect(cx - 5 * k, y + h * 0.1, 10 * k, h * 0.9);
   const tiers = 13;
   for (let k = tiers - 1; k >= 0; k--) {
     const t = k / tiers;
     const ty = y + h * (0.94 - t * 0.9);
-    const reach = w * 0.47 * Math.pow(1 - t, 0.95) + 8;
+    const reach = w * 0.47 * Math.pow(1 - t, 0.95) + 8 * k;
     for (const side of [-1, 1]) {
       g.save();
       g.translate(cx, ty);
@@ -801,9 +856,9 @@ export function treeAtlas() {
   [x, y, w, h] = at(ATLAS.pineFar);
   const px = x + w / 2;
   g.fillStyle = '#5a4030';
-  g.fillRect(px - 6, y + h * 0.35, 12, h * 0.65);
+  g.fillRect(px - 6 * k, y + h * 0.35, 12 * k, h * 0.65);
   g.fillStyle = '#a2603a';
-  g.fillRect(px - 5, y + h * 0.1, 10, h * 0.4);
+  g.fillRect(px - 5 * k, y + h * 0.1, 10 * k, h * 0.4);
   for (let n = 0; n < 22; n++) {
     const a = random() * Math.PI * 2;
     const d = Math.sqrt(random());
@@ -811,6 +866,6 @@ export function treeAtlas() {
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 16;
   return texture;
 }
